@@ -1,16 +1,26 @@
 base_url = "https://bastion.example.com"
 username = "alice@default"
 insecure = false
+# Enable only if the bastion requires legacy RSA/AES-GCM TLS suites.
+legacy_tls = false
 language = "zh-cn"
+ssh_port = 2222
 
 [[hosts]]
 name = "web"
-asset_index = 0
-account_index = 0
-protocol = "SSH"
+asset_name = "web-prod"
+account = "ops"
 
-# Optional: select by asset name or IP instead of index
+# asset_id uses the original API ID shown by assets.
+# Use it when semantic names or IP addresses are not unique.
 # [[hosts]]
 # name = "db"
-# asset_name = "postgres-prod"
+# asset_id = "asset-id-from-topsag-assets"
+# account = "ops"
+
+# Legacy aliases remain supported, but indices depend on server list ordering.
+# [[hosts]]
+# name = "legacy"
+# asset_index = 0
+# account_index = 0
 # protocol = "SSH"

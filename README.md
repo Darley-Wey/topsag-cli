@@ -1,140 +1,157 @@
-# topsag-ssh
+# topsag
 
-适用于 macOS 的 TopSAG（天融信堡垒机）非官方辅助工具，与天融信官方无隶属关系。
+使用 Go 编写的 TopSAG（天融信堡垒机）非官方命令行工具。
 
-主要提供两项功能：
+通过独立的 `topsag` 命令登录堡垒机、查询资产、进入 SSH 或执行单次远程命令。内置 SSH 客户端和本地验证码识别；
 
-- 在当前终端通过 `ssh <host>` 登录已配置的资产。
-- 通过未签名的 AgentJump.app 接管网页控制台的 `agent://` 链接，在新的 iTerm 窗口中建立连接；无法启动 iTerm 时回退到系统“终端”。
+## 安装与构建
 
-堡垒机地址、用户名和主机别名保存在 `~/.config/topsag-ssh/config.toml`，密码保存在 macOS 钥匙串（Keychain）中。请勿将凭据提交到仓库。
+发布包按 macOS、Linux、Windows 以及 arm64、amd64 分别构建。下载对应平台的压缩包并校验 `checksums.txt`，解压后将 `topsag`（Windows 为 `topsag.exe`）放入已有的 PATH 目录。
 
-## 安装
-
-运行环境为 macOS 和 zsh。克隆仓库后，在仓库目录中执行：
+从源码构建需要 Go 1.26 或更新版本：
 
 ```sh
-./install.sh
+make build
+./dist/topsag --help
+./install.sh                 # 安装到 ~/.local/bin/topsag
 ```
 
-安装向导会询问：
-
-- 堡垒机地址。
-- 登录用户名。
-- SSH 主机别名，例如 `web`。
-- 是否跳过 TLS 证书验证。
-
-随后，安装脚本会将文件安装到 `~/.local/share/topsag-ssh`，写入配置，将密码保存到钥匙串，构建 `~/Applications/AgentJump.app`，并在 `~/.zshrc` 中添加 zsh 代理脚本的加载语句。如果本工具的 iTerm 动态配置文件尚不存在，还会自动创建该文件。
-
-安装完成后，请打开新的终端窗口。
-
-如果 macOS 提示无法验证 AgentJump：
-
-1. `install.sh` 已尝试执行 `xattr -dr com.apple.quarantine`，移除隔离属性。
-2. 如果仍被拦截，进入“系统设置 > 隐私与安全性”，选择“仍要打开”。
-3. 浏览器首次跳转时可能询问是否允许打开 AgentJump，请选择允许。
-
-## SSH 用法
+也可安装已有二进制：
 
 ```sh
-ssh web                 # 交互式会话
-ssh web 'hostname; uptime'
-ssh -o BatchMode=yes -o ConnectTimeout=8 web 'cat /etc/hosts'
+TOPSAG_BIN_DIR=/path/to/bin ./install.sh /path/to/topsag
 ```
 
-安装脚本会在 `~/.local/bin/ssh` 创建包装脚本，并通过 `~/.zshenv` 将该目录放到 `PATH` 最前面。因此，使用此 `PATH` 查找 `ssh` 的工具都能通过它连接，包括新终端、`zsh -c`、Python `subprocess` 和 Git 的 SSH 调用。系统的 `/usr/bin/ssh` 不会被替换；不读取 shell `PATH` 的图形应用仍会调用系统 SSH。
+安装程序不会自动编辑 PATH。可以直接使用二进制的完整路径。
 
-仅拦截 `~/.config/topsag-ssh/hosts` 中列出的主机别名。`ssh -V` 和其他主机的连接仍交给系统 SSH 处理。
-
-执行单次远程命令时会强制分配伪终端（PTY），以规避堡垒机在标准输出达到约 8 KB 时断开非 TTY 执行会话的问题。
-
-SSH 连接期间，工具会向 `/mgt/keep/keepAlive` 发送心跳，防止网页令牌过期导致资产会话断开。
-
-## 交互式登录与退出
-
-无需运行安装脚本。在仓库目录中安装依赖后，执行交互式登录：
+## 使用
 
 ```sh
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python python/topsag_ssh.py --login
+topsag login
+topsag assets
+topsag assets --json
+topsag ssh web
+topsag ssh 192.0.2.10 --account ops
+topsag exec web -- 'hostname; uptime'
+topsag exec web -- 'exit 23'
+echo $?                     # 23
+topsag logout
 ```
 
-依次输入堡垒机地址、用户名、是否跳过 TLS 证书验证以及密码。已有配置会作为默认值，回车即可保留；密码输入不回显。登录验证成功后才会保存配置、密码和会话，不会连接资产。
-
-默认配置文件为 `~/.config/topsag-ssh/config.toml`。如果使用仓库中的配置文件，后续命令也应指定同一个文件：
+`assets` 的 `ID` 使用堡垒机返回的原始 `_id`。`NAME` 只显示原始 `assetName` 第一个 `-` 后面的语义名称，例如 `192e0e2e10-dev-project-ragflow` 显示为 `dev-project-ragflow`。
 
 ```sh
-TOPSAG_SSH_CONFIG=./config.toml python python/topsag_ssh.py --login
-TOPSAG_SSH_CONFIG=./config.toml python python/topsag_ssh.py --list-assets
-TOPSAG_SSH_CONFIG=./config.toml python python/topsag_ssh.py --logout
+topsag ssh dev-project-ragflow
+topsag ssh 192.0.2.10
+topsag exec dev-project-ragflow -- 'uptime'
 ```
 
-退出登录会清除当前堡垒机和账号在本机钥匙串中保存的密码及会话，保留配置文件、资产别名和其他账号的凭据。它不会注销网页端会话或终止已建立的 SSH 连接。再次连接时需要重新输入密码；如果设置了 `TOPSAG_PASSWORD`，脚本仍可使用该环境变量登录。
+`TARGET` 支持配置别名、原始 `_id`、精确语义名称、IP，也兼容完整 `assetName`。配置别名优先；原始 `_id` 优先于语义名称。名称/IP 匹配多个资产时拒绝连接，并列出候选项，可用完整资产名称或原始 `_id` 区分。多个授权 SSH 账号时，使用 `--account` 指定账号。
 
-只保存配置、不验证登录时，使用 `--configure`；该操作也会清除当前账号的旧会话。`--forget-session` 则只清除旧会话并立即重新登录，不会删除保存的密码。
+`assets --json` 中 `id` / `name` 与表格一致，另外保留 `asset_name` 供排查完整名称；兼容字段 `raw_id` 与 `id` 相同。没有 `-`，或分隔符两侧为空的名称保持原样。名称缩短只影响显示和目标选择，发送给堡垒机的资产 ID、名称仍使用原值。
 
-## 配置
+单次命令在 `--` 后作为一个完整的 shell 字符串传入，由远端 shell 解释。CLI 不拼接或重新转义命令，也不自动重试已经发出的命令。诊断信息写入 stderr，stdout 用于远端输出或资产列表。
 
-完整示例见 [share/config.toml.example](share/config.toml.example)。最小配置如下：
+```sh
+topsag exec web -- 'printf "%s\n" "$HOME"'
+topsag exec web --no-tty -- 'cat /etc/hosts' > hosts.txt
+```
+
+交互 SSH 支持终端原始模式、Ctrl-C 转发、窗口大小变化以及退出时恢复本地终端。连接期间同时维持 TopSAG 网页令牌心跳和 SSH 保活，连接结束后停止心跳。
+
+### PTY 与单次命令
+
+部分 TopSAG 部署的非 TTY 会话在输出约 8 KB 后会断开，旧实现已有此兼容处理。因此 `exec` 默认申请远端 PTY，也可显式使用 `--tty`。
+
+PTY 会影响换行、颜色和缓冲方式，远端通常会合并 stdout/stderr。传输二进制或需要分别重定向 stdout/stderr 时使用 `--no-tty`，并先确认当前堡垒机支持大输出。PTY 被拒绝时直接报错，不静默降级。
+
+远端正常退出时返回其退出码；SSH 传输失败或没有收到退出状态时返回 255，命令是否完成可能未知；取消返回 130，其他本地错误返回 1。收到失败后请先确认远端执行结果，再决定是否重试有副作用的命令。
+
+## 配置与凭据
+
+默认读取 `~/.config/topsag-ssh/config.toml`；设置 `XDG_CONFIG_HOME` 时使用其下的 `topsag-ssh/config.toml`。可通过 `TOPSAG_SSH_CONFIG` 或 `--config` 指定文件。
+
+可以直接从命令行持久化修改连接设置，不需要先登录或连通堡垒机：
+
+```sh
+topsag config path
+topsag config show
+topsag config get base_url
+topsag config set domain bastion.example.com
+topsag config set username alice
+topsag config set legacy_tls true
+topsag config set insecure false
+topsag config set ssh_port 2222
+topsag config set language zh-cn
+topsag login
+```
+
+`domain`、`url` 是 `base_url` 的别名，输入域名时自动补全 `https://`，也支持 `https://域名:端口`。`config set` 校验后立即写入选定的配置文件，保留其他设置和资产别名；TOML 注释和排版可能变化。无效值不会写入。布尔值使用 `true` / `false`，SSH 端口范围为 1–65535。
+
+普通连接命令上的 `--url`、`--legacy-tls` 等参数只影响当前调用；使用 `config set` 持久化。`config show/get` 显示文件中的设置与内置默认值。修改域名或用户名后，凭据按新 URL 和用户名独立查找，不会把原网站的密码复制到新网站。
+
+配置缺失、域名/DNS/网络错误、HTTPS 证书错误或 TLS 握手失败时，CLI 会在错误中列出实际使用的配置文件和对应的修改命令。指定了 `--config` 或 `TOPSAG_SSH_CONFIG` 时，引导命令也会指向该文件。错误处理不会自动修改设置或关闭校验。登录被拒绝时提示检查用户名和密码，额外网页认证仍需在网页完成；SSH 端口连接失败会给出 SSH 端口引导，避免混淆网站 HTTPS 与 SSH。
+
+例如，需要持久化旧站点的 TLS 兼容设置时：
+
+```sh
+topsag --config ./config.toml config set legacy_tls true
+```
+
+语法有效但类型错误的单个配置项可以通过 `config set` 修复；TOML 语法损坏时会提示先修复文件，并保留原文件。
 
 ```toml
 base_url = "https://bastion.example.com"
 username = "alice@default"
 insecure = false
 language = "zh-cn"
+ssh_port = 2222
 
 [[hosts]]
 name = "web"
-asset_index = 0
-protocol = "SSH"
+asset_name = "web-prod"
+account = "ops"
 ```
 
-可以用 `asset_name` 代替 `asset_index`，按资产名称或 IP 选择目标。修改主机配置后，执行以下命令更新主机别名列表：
+完整示例见 [share/config.toml.example](share/config.toml.example)。`asset_id` 使用原始 `_id`，`asset_name` 支持语义名称或完整资产名；索引从零开始，`account_index` 指原始授权账号列表中的位置，列表顺序变化会改变索引含义。
+
+`login` 验证成功后才保存配置和凭据，并保留已有资产别名。密码和会话写入操作系统凭据存储：macOS Keychain、Windows Credential Manager、Linux Secret Service（需可用的桌面密钥环和 D-Bus）。macOS 使用系统自带的 `/usr/bin/security`，无需额外安装。
+
+没有凭据存储服务的服务器可使用 `--no-store`；此模式完全不读取或写入密钥环，密码从 `TOPSAG_PASSWORD` 或终端输入获取。不会退回明文密码文件。
 
 ```sh
-python3 ~/.local/share/topsag-ssh/python/topsag_ssh.py --write-hosts-file
+# TOPSAG_PASSWORD 由当前 shell 或 CI 的秘密管理注入
+topsag assets --url https://bastion.example.com --username alice --no-store
+topsag --config ./config.toml assets
+topsag assets --forget-session
 ```
 
-也可以重新运行 `./install.sh`。如需交互式修改登录配置或更新密码，执行：
+验证码优先使用编入二进制的数字模板本地识别。识别不确定时刷新重试；交互终端中可退回手动输入，提示图片文件位置，输入后删除该临时图片。使用 `--no-captcha-auto` 可直接手动输入。需要额外网页认证的账号会提示对应状态，不跳过额外认证。
+
+### HTTPS 与 SSH 主机指纹
+
+默认校验 HTTPS 证书。自签名部署可显式使用 `--insecure` 或配置 `insecure = true`；`--verify-tls` 覆盖配置并恢复校验。
+
+某些旧堡垒机仅提供 Go 默认禁用的 RSA 密钥交换套件，表现为 `tls: handshake failure`。确认需要兼容后，可使用 `--legacy-tls` 或配置 `legacy_tls = true`，额外启用 RSA/AES-GCM 套件。此选项仍要求 TLS 1.2 或更新版本，也不会关闭证书校验；RSA 密钥交换不具备前向保密性。该开关与 `--insecure` 分别控制套件兼容和证书校验。
+
+SSH 指纹独立保存在配置文件同目录下的 `known_hosts`，可用 `--known-hosts` 指定路径。首次交互连接会显示指纹并询问是否信任；非交互连接遇到未知指纹时退出。确认服务器身份后可使用 `--accept-new` 接受新主机；已保存的指纹发生变化时仍然拒绝连接。
 
 ```sh
-python3 ~/.local/share/topsag-ssh/python/topsag_ssh.py --configure
+topsag ssh web --accept-new
+topsag exec web --timeout 15s -- 'uptime'
+topsag ssh web --ssh-port 2222
 ```
 
-## 列出资产
-
-在仓库目录中直接运行，无需执行安装脚本（需先安装 `requirements.txt` 中的依赖）：
+## 开发与发布
 
 ```sh
-TOPSAG_SSH_CONFIG=./config.toml python python/topsag_ssh.py --list-assets
+make test                   # 本地 HTTP/SSH 集成测试及 race 检查
+make check                  # go vet 和格式检查
+make release VERSION=v2.0.0 # 六个平台架构的发布包与 SHA-256 校验文件
 ```
 
-该命令会登录堡垒机，分页查询全部授权资产，显示从零开始的序号、资产名称、IP、授权账号和协议，不会建立资产连接。列出资产时无需指定 `--host`，配置文件也可以不包含 `[[hosts]]`。
+代码按 CLI、配置、凭据存储、TopSAG 协议、验证码和 SSH 客户端分包。测试覆盖旧版加密向量、验证码图片处理、分页和令牌更新、登录失败时不保存、目标歧义拒绝、真实本地 SSH 握手、PTY、100 KB 输出、退出码、取消、窗口变化及终端恢复。测试不需要真实堡垒机或个人密钥环。
 
-确定目标后，可用列表中的名称或 IP 连接：
+GitHub Actions 在 macOS、Linux 和 Windows 上运行测试。推送 `v*` 版本标签会执行测试、构建六份发布包并创建 GitHub Release；普通构建和安装不会发布任何内容。
 
-```sh
-TOPSAG_SSH_CONFIG=./config.toml python python/topsag_ssh.py --host web --asset-name 192.168.1.10
-```
-
-`base_url` 应填写堡垒机的 HTTPS 根地址，例如 `https://bastion.example.com`，不要包含网页路由 `/devops_hosts`。自签名证书环境可设置 `insecure = true`。
-
-## 网页跳转
-
-网页控制台生成的链接格式仍为 `agent://command&...&`。macOS 同一时间只能由一个应用接管该协议。`install.sh` 会注册 AgentJump.app，由它调用已安装的 `macos/agent_jump.py`。网页已生成短期有效的连接参数，因此该跳转流程无需再通过命令行登录堡垒机。
-
-## 卸载
-
-```sh
-./uninstall.sh          # 保留配置和钥匙串条目
-./uninstall.sh --purge  # 同时删除 ~/.config/topsag-ssh 配置目录
-```
-
-两种卸载方式都会保留钥匙串条目。
-
-## 说明
-
-- 验证码识别（OCR）在本地完成，属于可选功能。识别失败时，可在交互式终端中查看验证码图片并手动输入。
-- v1 仅支持 macOS 和 zsh，暂未提供 Homebrew 安装配方，应用也未使用 Developer ID 签名。
+编译通过不等于所有 TopSAG 版本均已验证。实际部署仍需验证其 SSH 算法、认证策略及 PTY 行为；本工具使用 Go SSH 库的默认算法集。

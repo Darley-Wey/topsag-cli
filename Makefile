@@ -1,12 +1,17 @@
-PYTHON ?= python3
+GO ?= go
+VERSION ?= dev
 
-.PHONY: test syntax
+.PHONY: build test check release
+
+build:
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o dist/topsag ./cmd/topsag
 
 test:
-	$(PYTHON) -m unittest discover -s tests -p 'test_*.py'
-	/bin/zsh tests/test_ssh_proxy.zsh
-	/bin/zsh tests/test_install.zsh
+	$(GO) test -race ./...
 
-syntax:
-	$(PYTHON) -m py_compile python/*.py macos/*.py
-	/bin/zsh -n install.sh uninstall.sh shell/ssh-proxy.zsh
+check:
+	$(GO) vet ./...
+	@test -z "$$($(GO) fmt ./...)" || (echo 'Run go fmt ./... and commit formatting'; exit 1)
+
+release:
+	GO="$(GO)" VERSION="$(VERSION)" ./scripts/release.sh

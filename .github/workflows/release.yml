@@ -1,0 +1,24 @@
+name: Release
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - run: go test -race ./...
+      - run: go vet ./...
+      - run: make release VERSION="$GITHUB_REF_NAME"
+      - name: Publish release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/release/"$GITHUB_REF_NAME"/* --verify-tag --generate-notes

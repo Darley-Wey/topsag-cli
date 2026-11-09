@@ -1,0 +1,18 @@
+[
+  {
+    "plain": "",
+    "encoded": ""
+  },
+  {
+    "plain": "1234567890123456",
+    "encoded": "TTdFRnRSdlgvb2E3ZnJFMFJRUkY2QT09"
+  },
+  {
+    "plain": "{\"k\":\"v\"}",
+    "encoded": "RVBFQTRIT1VEMVp6S2xzRVQ1K1AxZz09"
+  },
+  {
+    "plain": "{\"alias\":\"default\",\"hello\":\"世界\",\"sessionId\":\"s1\"}",
+    "encoded": "Uk16UTJ4elVwNDJhaHp5ZUlta25OOXNQayt5UEhpZHNKSTJOcXFsMURvTVFndGx0bVVDVDVEUVhkS1Q4RVZnLzZZQ3NZKzVZM0JMQWZtajlMMDJPcmc9PQ=="
+  }
+]
