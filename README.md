@@ -50,6 +50,31 @@ ssh -o BatchMode=yes -o ConnectTimeout=8 web 'cat /etc/hosts'
 
 SSH 连接期间，工具会向 `/mgt/keep/keepAlive` 发送心跳，防止网页令牌过期导致资产会话断开。
 
+## 交互式登录与退出
+
+无需运行安装脚本。在仓库目录中安装依赖后，执行交互式登录：
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python python/topsag_ssh.py --login
+```
+
+依次输入堡垒机地址、用户名、是否跳过 TLS 证书验证以及密码。已有配置会作为默认值，回车即可保留；密码输入不回显。登录验证成功后才会保存配置、密码和会话，不会连接资产。
+
+默认配置文件为 `~/.config/topsag-ssh/config.toml`。如果使用仓库中的配置文件，后续命令也应指定同一个文件：
+
+```sh
+TOPSAG_SSH_CONFIG=./config.toml python python/topsag_ssh.py --login
+TOPSAG_SSH_CONFIG=./config.toml python python/topsag_ssh.py --list-assets
+TOPSAG_SSH_CONFIG=./config.toml python python/topsag_ssh.py --logout
+```
+
+退出登录会清除当前堡垒机和账号在本机钥匙串中保存的密码及会话，保留配置文件、资产别名和其他账号的凭据。它不会注销网页端会话或终止已建立的 SSH 连接。再次连接时需要重新输入密码；如果设置了 `TOPSAG_PASSWORD`，脚本仍可使用该环境变量登录。
+
+只保存配置、不验证登录时，使用 `--configure`；该操作也会清除当前账号的旧会话。`--forget-session` 则只清除旧会话并立即重新登录，不会删除保存的密码。
+
 ## 配置
 
 完整示例见 [share/config.toml.example](share/config.toml.example)。最小配置如下：
@@ -72,11 +97,29 @@ protocol = "SSH"
 python3 ~/.local/share/topsag-ssh/python/topsag_ssh.py --write-hosts-file
 ```
 
-也可以重新运行 `./install.sh`。如需设置或更新密码，执行：
+也可以重新运行 `./install.sh`。如需交互式修改登录配置或更新密码，执行：
 
 ```sh
 python3 ~/.local/share/topsag-ssh/python/topsag_ssh.py --configure
 ```
+
+## 列出资产
+
+在仓库目录中直接运行，无需执行安装脚本（需先安装 `requirements.txt` 中的依赖）：
+
+```sh
+TOPSAG_SSH_CONFIG=./config.toml python python/topsag_ssh.py --list-assets
+```
+
+该命令会登录堡垒机，分页查询全部授权资产，显示从零开始的序号、资产名称、IP、授权账号和协议，不会建立资产连接。列出资产时无需指定 `--host`，配置文件也可以不包含 `[[hosts]]`。
+
+确定目标后，可用列表中的名称或 IP 连接：
+
+```sh
+TOPSAG_SSH_CONFIG=./config.toml python python/topsag_ssh.py --host web --asset-name 192.168.1.10
+```
+
+`base_url` 应填写堡垒机的 HTTPS 根地址，例如 `https://bastion.example.com`，不要包含网页路由 `/devops_hosts`。自签名证书环境可设置 `insecure = true`。
 
 ## 网页跳转
 

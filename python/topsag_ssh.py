@@ -30,6 +30,7 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
@@ -156,15 +157,11 @@ def apply_config(args: argparse.Namespace) -> AppConfig:
     try:
         config = load_config()
     except ConfigError as exc:
-        if args.configure:
+        if not config_path().exists() and (args.configure or args.login):
             args.app_config = None
-            if not args.base_url:
-                if not sys.stdin.isatty():
-                    raise LauncherError(str(exc)) from exc
-                args.base_url = input("Bastion URL: ").strip().rstrip("/")
-            if not args.base_url:
-                raise LauncherError("base_url is required.")
-            return AppConfig(base_url=args.base_url)
+            return AppConfig(base_url=args.base_url or "")
+        if not config_path().exists() and args.logout and args.base_url and args.username:
+            return AppConfig(base_url=args.base_url, username=args.username)
         raise LauncherError(str(exc)) from exc
 
     args.app_config = config
@@ -172,10 +169,12 @@ def apply_config(args: argparse.Namespace) -> AppConfig:
         args.base_url = config.base_url
     if not args.username and config.username:
         args.username = config.username
-    if not _argv_has("--insecure"):
+    if not _argv_has("--insecure", "--verify-tls"):
         args.insecure = bool(config.insecure)
     if not _argv_has("--language"):
         args.language = config.language or DEFAULT_LANGUAGE
+    if args.configure or args.login or args.logout:
+        return config
     if args.host:
         host = config.host_named(args.host)
         if not _argv_has("--asset-index"):
@@ -186,7 +185,7 @@ def apply_config(args: argparse.Namespace) -> AppConfig:
             args.protocol = host.protocol or args.protocol
         if not _argv_has("--asset-name") and host.asset_name:
             args.asset_name = host.asset_name
-    elif not args.configure and not args.write_hosts_file and not args.token_stdin:
+    elif not (args.configure or args.write_hosts_file or args.token_stdin or args.list_assets):
         if len(config.hosts) == 1:
             args.host = config.hosts[0].name
             return apply_config(args)
@@ -201,6 +200,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Generate and launch a fresh TopSAG SSH session."
     )
+    actions = parser.add_mutually_exclusive_group()
     parser.add_argument("--host", help="SSH host name from config.toml [[hosts]].")
     parser.add_argument("--base-url", help="Override bastion URL from config.toml.")
     parser.add_argument("--username", help="Login name. '@default' is added when omitted.")
@@ -254,15 +254,30 @@ def parse_args() -> argparse.Namespace:
         "--protocol",
         help="Prefer an account with this protocol, for example SSH.",
     )
-    parser.add_argument(
+    actions.add_argument(
         "--configure",
         action="store_true",
-        help="Prompt for and save the username and password in macOS Keychain.",
+        help="Interactively configure the bastion and save the password without logging in.",
     )
-    parser.add_argument(
+    actions.add_argument(
+        "--login",
+        action="store_true",
+        help="Interactively configure, log in, and save credentials and the session.",
+    )
+    actions.add_argument(
+        "--logout",
+        action="store_true",
+        help="Remove the current account's local password and session; keep asset configuration.",
+    )
+    actions.add_argument(
         "--write-hosts-file",
         action="store_true",
         help="Rewrite ~/.config/topsag-ssh/hosts from config.toml and exit.",
+    )
+    actions.add_argument(
+        "--list-assets",
+        action="store_true",
+        help="List all authorized assets and accounts without opening a connection.",
     )
     parser.add_argument(
         "--forget-session",
@@ -298,12 +313,21 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--language", default=DEFAULT_LANGUAGE)
     parser.add_argument("--timeout", type=float, default=30.0)
-    parser.add_argument(
+    tls = parser.add_mutually_exclusive_group()
+    tls.add_argument(
         "--insecure",
         action="store_true",
         help="Skip TLS verification for a self-signed deployment.",
     )
+    tls.add_argument(
+        "--verify-tls",
+        action="store_false",
+        dest="insecure",
+        help="Verify TLS certificates, overriding insecure = true in the config.",
+    )
     args = parser.parse_args()
+    if args.login and args.no_cache_session:
+        parser.error("--login saves a session and cannot be combined with --no-cache-session.")
     args.asset_name = args.asset_name or ""
     args.app_config = None
     apply_config(args)
@@ -421,13 +445,14 @@ def keychain_set(service: str, value: str, account: Optional[str] = None) -> Non
 def keychain_delete(service: str, account: Optional[str] = None) -> None:
     if sys.platform != "darwin":
         return
-    for _ in range(10):
-        command = ["security", "delete-generic-password", "-s", service]
-        if account:
-            command.extend(["-a", account])
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            return
+    command = ["security", "delete-generic-password", "-s", service]
+    if account:
+        command.extend(["-a", account])
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    # security returns 44 (errSecItemNotFound) when already logged out.
+    if result.returncode not in (0, 44):
+        detail = (result.stderr or result.stdout).strip()
+        raise LauncherError(f"Unable to delete macOS Keychain item '{service}': {detail}")
 
 
 def credential_account(args: argparse.Namespace, username: str) -> str:
@@ -833,24 +858,53 @@ def list_assets(
     args: argparse.Namespace,
     state: SessionState,
 ) -> Tuple[requests.Response, Dict[str, Any]]:
-    response = request_json(
-        session,
-        args,
-        "POST",
-        "/mgt/asset/listOfOperational",
-        token=state.token,
-        json_body={
-            "page": {"limit": 100, "curPage": 1, "startIndex": 0},
-            "keyword": "",
-        },
-    )
-    payload = response.json()
-    if payload.get("status") != 200:
-        raise LauncherError(str(payload.get("msg") or "Unable to list assets."))
-    data = payload.get("data") or {}
-    if not data.get("list"):
-        raise LauncherError("No authorized operational assets were returned.")
-    return response, payload
+    all_pages = args.list_assets
+    assets = []
+    page = 1
+    previous_items = None
+    while True:
+        response = request_json(
+            session,
+            args,
+            "POST",
+            "/mgt/asset/listOfOperational",
+            token=state.token,
+            json_body={
+                "page": {"limit": 100, "curPage": page, "startIndex": len(assets)},
+                "keyword": "",
+            },
+        )
+        payload = response.json()
+        if payload.get("status") != 200:
+            raise LauncherError(str(payload.get("msg") or "Unable to list assets."))
+        state.token = response.headers.get("token") or state.token
+        data = payload.get("data") or {}
+        items = data.get("list") or []
+        if items and items == previous_items:
+            raise LauncherError("The asset API repeated a page; unable to list all assets.")
+        assets.extend(items)
+        if not all_pages or len(items) < 100:
+            if not assets and not all_pages:
+                raise LauncherError("No authorized operational assets were returned.")
+            return response, {**payload, "data": {**data, "list": assets}}
+        previous_items = items
+        page += 1
+
+
+def print_assets(payload: Dict[str, Any]) -> None:
+    assets = payload["data"]["list"]
+    print("序号\t资产名称\tIP\t授权账号（协议）")
+    for index, asset in enumerate(assets):
+        accounts = ", ".join(
+            f"{account.get('account') or '-'} ({account.get('protocol') or '-'})"
+            for account in (asset.get("account") or [])
+        ) or "-"
+        fields = (index, asset.get("assetName") or "-", asset.get("assetIp") or "-", accounts)
+        print("\t".join(
+            str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ")
+            for value in fields
+        ))
+    print(f"共 {len(assets)} 个资产。")
 
 
 def select_target(args: argparse.Namespace, payload: Dict[str, Any]) -> SelectedTarget:
@@ -1236,33 +1290,103 @@ def launch_scheme(
     return 0
 
 
-def configure(args: argparse.Namespace) -> None:
-    username = normalize_username(
-        args.username
-        or (args.app_config.username if args.app_config and args.app_config.username else "")
-        or (input("TopSAG username: ").strip() if sys.stdin.isatty() else "")
-    )
+def prompt_setting(label: str, default: str = "") -> str:
+    if not sys.stdin.isatty():
+        if default:
+            return default
+        raise LauncherError(f"{label} is required. Run --login in an interactive terminal.")
+    suffix = f" [{default}]" if default else ""
+    while True:
+        value = input(f"{label}{suffix}: ").strip() or default
+        if value:
+            return value
+        print("此项不能为空。", file=sys.stderr)
+
+
+def normalize_base_url(value: str) -> str:
+    value = value.strip()
+    if "://" not in value:
+        value = "https://" + value
+    try:
+        url = urlsplit(value)
+        _ = url.port
+        valid = url.scheme in {"http", "https"} and url.hostname and not url.username and not url.password
+    except ValueError:
+        valid = False
+    if not valid:
+        raise LauncherError("请输入有效的堡垒机 HTTP/HTTPS 地址，不要包含账号或密码。")
+    path = url.path.rstrip("/")
+    if path == "/devops_hosts":
+        path = ""
+    return urlunsplit((url.scheme, url.netloc, path, "", ""))
+
+
+def configure(args: argparse.Namespace, *, authenticate: bool = False) -> None:
+    base_url = args.base_url or ""
+    if not _argv_has("--base-url"):
+        base_url = prompt_setting("堡垒机地址（HTTPS 根地址）", base_url)
+    args.base_url = normalize_base_url(base_url)
+    username = args.username or os.environ.get("TOPSAG_USERNAME") or ""
+    if not _argv_has("--username"):
+        username = prompt_setting("用户名", username)
+    username = normalize_username(username)
+    args.username = username
+    if sys.stdin.isatty() and not _argv_has("--insecure", "--verify-tls"):
+        default = "y" if args.insecure else "n"
+        while True:
+            answer = prompt_setting("跳过 TLS 证书验证？仅用于自签名证书（y/n）", default).lower()
+            if answer in {"y", "yes", "n", "no"}:
+                args.insecure = answer in {"y", "yes"}
+                break
+            print("请输入 y 或 n。", file=sys.stderr)
     password = os.environ.get(args.password_env) or ""
     if not password:
         if not sys.stdin.isatty():
             raise LauncherError(
                 f"Password not set. Export {args.password_env} or run --configure in a terminal."
             )
-        password = getpass.getpass("TopSAG password: ")
+        password = getpass.getpass("堡垒机密码: ")
     if not password:
         raise LauncherError("Password cannot be empty.")
+    state = None
+    if authenticate:
+        if args.insecure:
+            requests.packages.urllib3.disable_warnings(
+                requests.packages.urllib3.exceptions.InsecureRequestWarning
+            )
+        state = login(make_session(args), args, username, password)
     account = credential_account(args, username)
+    if state is None:
+        keychain_delete(SESSION_SERVICE, account)
     keychain_set(PASSWORD_SERVICE, password, account)
+    if state is not None:
+        save_cached_session(args, state, username)
     config = args.app_config or AppConfig(base_url=args.base_url)
     config.base_url = args.base_url
     config.username = username
-    if _argv_has("--insecure"):
-        config.insecure = True
+    config.insecure = args.insecure
+    config.language = args.language
     if not config.hosts:
         config.hosts = [HostConfig(name="web", protocol="SSH")]
     write_config(config)
-    print(f"Saved config to {config_path()}")
-    print("Saved password to macOS Keychain.")
+    print(f"已保存配置到 {config_path()}")
+    print("密码已保存到 macOS 钥匙串。")
+    if state is not None:
+        print("登录成功，已保存登录会话。")
+
+
+def logout(args: argparse.Namespace) -> None:
+    username = get_username(args)
+    account = credential_account(args, username)
+    errors = []
+    for service in (SESSION_SERVICE, PASSWORD_SERVICE):
+        try:
+            keychain_delete(service, account)
+        except LauncherError as exc:
+            errors.append(str(exc))
+    if errors:
+        raise LauncherError("; ".join(errors))
+    print("已退出本地登录，已清除当前账号保存的密码和登录会话。资产配置已保留。")
 
 
 def run_from_stdin(args: argparse.Namespace) -> SessionState:
@@ -1281,6 +1405,12 @@ def main() -> int:
         )
 
     try:
+        if args.logout:
+            logout(args)
+            return 0
+        if args.login:
+            configure(args, authenticate=True)
+            return 0
         if args.write_hosts_file:
             if args.app_config is None:
                 raise LauncherError("config.toml is required to write the hosts file.")
@@ -1322,6 +1452,10 @@ def main() -> int:
             state = SessionState(refreshed_token, state.user_info, state.company_alias)
         if not args.no_cache_session and not args.token_stdin:
             save_cached_session(args, state, username)
+
+        if args.list_assets:
+            print_assets(asset_payload)
+            return 0
 
         target = select_target(args, asset_payload)
         scheme, details = build_agent_scheme(session, args, state, target)
@@ -1365,6 +1499,9 @@ def main() -> int:
     except requests.RequestException as exc:
         print(f"Network error: {exc}", file=sys.stderr)
         return 3
+    except (KeyboardInterrupt, EOFError):
+        print("\n已取消操作。", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

@@ -83,7 +83,7 @@ def load_config(path: Optional[Path] = None) -> AppConfig:
     target = path or config_path()
     if not target.is_file():
         raise ConfigError(
-            f"Missing config file {target}. Run install.sh from the topsag-ssh repo."
+            f"Missing config file {target}. Run python/topsag_ssh.py --login or --configure."
         )
     text = target.read_text(encoding="utf-8")
     config = AppConfig()
