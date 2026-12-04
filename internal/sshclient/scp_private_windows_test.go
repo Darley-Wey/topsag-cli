@@ -2,8 +2,10 @@ package sshclient
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/Darley-Wey/topsag-cli/v2/internal/fileaccess"
 	"golang.org/x/sys/windows"
@@ -57,12 +59,33 @@ func TestPrivateDownloadACLRemainsAfterPublication(t *testing.T) {
 }
 
 func TestOverwriteKeepsWindowsDACLInheritance(t *testing.T) {
-	dir, err := os.OpenRoot(t.TempDir())
+	location := t.TempDir()
+	dir, err := os.OpenRoot(location)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dir.Close()
-	if err := dir.WriteFile("existing", nil, 0600); err != nil {
+	// An elevated token can create files owned by Administrators by default.
+	// Choose the user's SID explicitly while inheriting the directory's DACL.
+	user, err := windows.GetCurrentThreadEffectiveToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	security, err := windows.SecurityDescriptorFromString("O:" + user.User.Sid.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	attrs := windows.SecurityAttributes{SecurityDescriptor: security}
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	name, err := windows.UTF16PtrFromString(filepath.Join(location, "existing"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_WRITE, 0, &attrs, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.CloseHandle(handle); err != nil {
 		t.Fatal(err)
 	}
 	daclState := func(name string) (bool, string) {
