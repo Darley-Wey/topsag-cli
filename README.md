@@ -142,6 +142,39 @@ topsag exec web --timeout 15s -- 'uptime'
 topsag ssh web --ssh-port 2222
 ```
 
+## 诊断日志
+
+内置基于 Go 标准库 `log/slog` 的结构化诊断日志，用于排查 HTTPS/TLS、登录与验证码、凭据缓存、资产匹配、SSO 换票以及 SSH 握手与心跳问题。
+
+默认行为为 **`warn` 级别静默落盘**（不输出到 `stderr`），按天分文件（`topsag-YYYY-MM-DD.log`，权限 `0600`）并自动清理超过 7 天的过期日志；采用延迟建文件策略，正常成功执行不会产生空日志文件。
+
+默认日志目录遵循各平台规范：
+
+- macOS：`~/Library/Logs/topsag-ssh/`
+- Linux / Unix：`$XDG_STATE_HOME/topsag-ssh/`（未设置时回退 `~/.local/state/topsag-ssh/`）
+- Windows：`%LOCALAPPDATA%\topsag-ssh\logs\`
+
+配置优先级为 **CLI 参数 > 环境变量 > `config.toml`**：
+
+- CLI 参数：`--log-level`（`debug`/`info`/`warn`/`error`/`off`）、`--log-format`（`text`/`json`）、`--log-file`（显式指定单次日志文件）、`--log-stderr`（同步输出到 `stderr`）
+- 环境变量：`TOPSAG_LOG_LEVEL`、`TOPSAG_LOG_FORMAT`、`TOPSAG_LOG_DIR`、`TOPSAG_LOG_FILE`、`TOPSAG_LOG_MAX_DAYS`、`TOPSAG_LOG_STDERR`
+- 持久化配置：`topsag config set log_level|log_format|log_dir|log_max_days <值>`（`log_max_days` 范围为 `0–365`，`0` 表示禁用自动清理；`log_dir` 设为空串恢复系统默认目录）
+
+交互式 `topsag ssh` 进入原始终端模式（raw TTY）时会自动暂停向 `stderr` 输出日志（同时继续完整写入日志文件），防止心跳日志破坏终端画面。
+
+常用排障与日志查看命令：
+
+```sh
+topsag logs path                         # 输出今日日志文件路径（加 --dir 输出目录）
+topsag logs show -n 100                  # 查看最近 100 行日志（支持 --all、--date YYYY-MM-DD）
+topsag logs tail                         # 实时追踪今日日志（Ctrl-C 退出；--no-follow 仅输出末尾行）
+topsag logs clear                        # 清理受管的按天日志文件（支持 --before-days N）
+topsag --log-level debug --log-stderr assets
+topsag --log-level debug --log-format json --log-file ./debug.log exec web -- 'uptime'
+```
+
+**安全与脱敏保证**：日志永不记录用户密码、Session Token、验证码图片或文本、SSO 临时凭据、HTTP 原始响应体以及 `topsag exec` 远端命令原文（仅记录目标资产、账号、PTY 模式、命令字节数与退出码）。
+
 ## 开发与发布
 
 ```sh

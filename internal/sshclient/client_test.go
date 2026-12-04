@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -207,5 +208,42 @@ func TestCancellationAndLostExitStatus(t *testing.T) {
 				t.Fatal("command was retried")
 			}
 		})
+	}
+}
+
+func TestRunLoggingRedactsCommandAndCredentials(t *testing.T) {
+	s := newServer(t, func(ch ssh.Channel, req *ssh.Request) {
+		req.Reply(true, nil)
+		if req.Type == "exec" {
+			ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+			ch.Close()
+		}
+	}, false)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	secretCmd := "mysql -uops -pTopSecretPass123 -e 'SELECT 1'"
+	code, err := Run(context.Background(), s.info, Options{
+		Command:    secretCmd,
+		KnownHosts: filepath.Join(t.TempDir(), "known_hosts"),
+		AcceptNew:  true,
+		Timeout:    time.Second,
+		Stdin:      strings.NewReader(""),
+		Stdout:     io.Discard,
+		Stderr:     io.Discard,
+		Logger:     logger,
+	})
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	logs := logBuf.String()
+	for _, want := range []string{"ssh handshake completed", "ssh session started", "ssh session ended", fmt.Sprintf("command_bytes=%d", len(secretCmd))} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("missing expected log %q in:\n%s", want, logs)
+		}
+	}
+	for _, secret := range []string{secretCmd, "TopSecretPass123", s.info.User, s.info.Password} {
+		if strings.Contains(logs, secret) {
+			t.Errorf("secret %q leaked into sshclient logs:\n%s", secret, logs)
+		}
 	}
 }

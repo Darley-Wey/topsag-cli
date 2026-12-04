@@ -1,6 +1,7 @@
 package topsag
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -110,7 +112,7 @@ func TestLoginPaginationAndConnectionProtocol(t *testing.T) {
 			var fields map[string]string
 			json.Unmarshal(plain, &fields)
 			password, _ := Decrypt(fields["sCharacter"])
-			if fields["sUser"] != "alice@default" || fields["code"] != "1234" || string(password) != "secret" {
+			if fields["sUser"] != "alice@default" || fields["code"] != "1234" || string(password) != "secret-login-pw" {
 				t.Error("incorrect login envelope")
 			}
 			token = "token1"
@@ -170,9 +172,11 @@ func TestLoginPaginationAndConnectionProtocol(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	c := NewClient(server.URL, false, time.Second)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	c := NewClient(server.URL, false, time.Second, WithLogger(logger))
 	defer c.Close()
-	err := c.Login(context.Background(), "alice@default", "secret", "zh-cn", 1, func(b []byte, _ int) (string, error) {
+	err := c.Login(context.Background(), "alice@default", "secret-login-pw", "zh-cn", 1, func(b []byte, _ int) (string, error) {
 		if string(b) != "image" {
 			t.Error("missing image")
 		}
@@ -205,6 +209,17 @@ func TestLoginPaginationAndConnectionProtocol(t *testing.T) {
 	}
 	if len(paths) != 10 {
 		t.Errorf("unexpected calls: %v", paths)
+	}
+	logs := logBuf.String()
+	for _, want := range []string{"login succeeded", "fetched assets", "sso connect info ready", "web keepalive ok"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("missing expected log %q in:\n%s", want, logs)
+		}
+	}
+	for _, secret := range []string{"secret-login-pw", "token1", "token2", "token3", "one-time-password", "temporary-user", "session-id", "1234", info.User} {
+		if strings.Contains(logs, secret) {
+			t.Errorf("secret %q leaked into topsag client logs:\n%s", secret, logs)
+		}
 	}
 }
 

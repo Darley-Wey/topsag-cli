@@ -46,7 +46,13 @@ func TestInvalidSettingsDoNotWrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	before := []byte("base_url = 'https://bastion.example'\n")
 	os.WriteFile(path, before, 0600)
-	for _, pair := range [][2]string{{"domain", "ftp://example.com"}, {"base_url", "https://example.com:65536"}, {"username", ""}, {"insecure", "yes"}, {"legacy_tls", "1"}, {"ssh_port", "0"}, {"ssh_port", "65536"}, {"language", ""}, {"password", "secret"}, {"unknown", "value"}} {
+	for _, pair := range [][2]string{
+		{"domain", "ftp://example.com"}, {"base_url", "https://example.com:65536"}, {"username", ""},
+		{"insecure", "yes"}, {"legacy_tls", "1"}, {"ssh_port", "0"}, {"ssh_port", "65536"},
+		{"language", ""}, {"log_level", "verbose"}, {"log_format", "xml"}, {"log_dir", "/tmp/\nbad"},
+		{"log_max_days", "-1"}, {"log_max_days", "366"}, {"log_max_days", "abc"},
+		{"password", "secret"}, {"unknown", "value"},
+	} {
 		if _, _, err := Set(path, pair[0], pair[1]); err == nil {
 			t.Errorf("accepted %v", pair)
 		}
@@ -63,5 +69,38 @@ func TestInvalidSettingsDoNotWrite(t *testing.T) {
 	after, _ := os.ReadFile(path)
 	if string(after) != string(broken) {
 		t.Fatal("invalid TOML was overwritten")
+	}
+}
+
+func TestLogSettingsPersistAndValidate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	for _, tc := range []struct {
+		key, raw string
+		want     any
+	}{
+		{"log-level", "DEBUG", "debug"},
+		{"log_format", "JSON", "json"},
+		{"log_dir", "/tmp/custom-logs", "/tmp/custom-logs"},
+		{"log_max_days", "0", 0},
+	} {
+		_, got, err := Set(path, tc.key, tc.raw)
+		if err != nil || got != tc.want {
+			t.Fatalf("Set(%s, %q) = (%v, %v)", tc.key, tc.raw, got, err)
+		}
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.LogLevel != "debug" || c.LogFormat != "json" || c.LogDir != "/tmp/custom-logs" || c.LogMaxDays != 0 {
+		t.Fatalf("unexpected loaded log settings: %+v", c)
+	}
+	// Reset log_dir back to OS default with empty string.
+	if _, got, err := Set(path, "log_dir", ""); err != nil || got != "" {
+		t.Fatalf("reset log_dir: %v %v", got, err)
+	}
+	c, err = Load(path)
+	if err != nil || c.LogDir != "" {
+		t.Fatalf("expected empty log_dir after reset: %+v %v", c, err)
 	}
 }

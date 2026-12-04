@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Darley-Wey/topsag-ssh/v2/internal/logging"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -23,13 +24,17 @@ type Host struct {
 }
 
 type Config struct {
-	BaseURL   string `toml:"base_url"`
-	Username  string `toml:"username"`
-	Insecure  bool   `toml:"insecure"`
-	LegacyTLS bool   `toml:"legacy_tls,omitempty"`
-	Language  string `toml:"language"`
-	SSHPort   int    `toml:"ssh_port,omitempty"`
-	Hosts     []Host `toml:"hosts,omitempty"`
+	BaseURL    string `toml:"base_url"`
+	Username   string `toml:"username"`
+	Insecure   bool   `toml:"insecure"`
+	LegacyTLS  bool   `toml:"legacy_tls,omitempty"`
+	Language   string `toml:"language"`
+	SSHPort    int    `toml:"ssh_port,omitempty"`
+	LogLevel   string `toml:"log_level,omitempty"`
+	LogFormat  string `toml:"log_format,omitempty"`
+	LogDir     string `toml:"log_dir,omitempty"`
+	LogMaxDays int    `toml:"log_max_days"`
+	Hosts      []Host `toml:"hosts,omitempty"`
 }
 
 func DefaultPath() string {
@@ -68,10 +73,53 @@ func Load(path string) (Config, error) {
 	if err = toml.Unmarshal(b, &c); err != nil {
 		return c, fmt.Errorf("read config: %w", err)
 	}
-	return c, validateHosts(c)
+	if err = validateHosts(c); err != nil {
+		return c, err
+	}
+	if err = validateLogSettings(&c); err != nil {
+		return c, err
+	}
+	return c, nil
 }
 
-func Defaults() Config { return Config{Language: "zh-cn", SSHPort: 2222} }
+func Defaults() Config {
+	return Config{
+		Language:   "zh-cn",
+		SSHPort:    2222,
+		LogLevel:   logging.DefaultLevel,
+		LogFormat:  logging.DefaultFormat,
+		LogMaxDays: logging.DefaultMaxDays,
+	}
+}
+
+func validateLogSettings(c *Config) error {
+	if strings.TrimSpace(c.LogLevel) == "" {
+		c.LogLevel = logging.DefaultLevel
+	} else {
+		norm, err := logging.NormalizeLevel(c.LogLevel)
+		if err != nil {
+			return err
+		}
+		c.LogLevel = norm
+	}
+	if strings.TrimSpace(c.LogFormat) == "" {
+		c.LogFormat = logging.DefaultFormat
+	} else {
+		norm, err := logging.NormalizeFormat(c.LogFormat)
+		if err != nil {
+			return err
+		}
+		c.LogFormat = norm
+	}
+	if strings.ContainsAny(c.LogDir, "\r\n\t\x00") {
+		return errors.New("log_dir must not contain control characters")
+	}
+	c.LogDir = strings.TrimSpace(c.LogDir)
+	if c.LogMaxDays < 0 || c.LogMaxDays > logging.MaxDaysLimit {
+		return fmt.Errorf("log_max_days must be between 0 and %d", logging.MaxDaysLimit)
+	}
+	return nil
+}
 
 func validateHosts(c Config) error {
 	seen := map[string]bool{}

@@ -16,7 +16,7 @@ func TestLegacyTOMLAndPrivateSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.SSHPort != 2222 || c.Hosts[0].Name != "生产#web" || *c.Hosts[0].AccountIndex != 2 {
+	if c.SSHPort != 2222 || c.LogLevel != "warn" || c.LogFormat != "text" || c.LogMaxDays != 7 || c.Hosts[0].Name != "生产#web" || *c.Hosts[0].AccountIndex != 2 {
 		t.Fatalf("bad legacy config: %+v", c)
 	}
 	if err = Save(p, c); err != nil {
