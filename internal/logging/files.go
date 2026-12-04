@@ -195,7 +195,7 @@ func followFile(ctx context.Context, currentPath func() string, initialLines int
 		pollInterval = 200 * time.Millisecond
 	}
 	path := currentPath()
-	offset, err := writeInitialLines(path, initialLines, out)
+	position, err := writeInitialLines(path, initialLines, out)
 	if err != nil {
 		return err
 	}
@@ -209,13 +209,13 @@ func followFile(ctx context.Context, currentPath func() string, initialLines int
 			return nil
 		case <-ticker.C:
 			nextPath := currentPath()
-			offset, err = copyAppended(path, offset, out)
+			position, err = copyAppended(path, position, out)
 			if err != nil {
 				return err
 			}
 			if nextPath != path {
 				path = nextPath
-				offset, err = copyAppended(path, 0, out)
+				position, err = copyAppended(path, followPosition{}, out)
 				if err != nil {
 					return err
 				}
@@ -224,69 +224,66 @@ func followFile(ctx context.Context, currentPath func() string, initialLines int
 	}
 }
 
-func writeInitialLines(path string, n int, out io.Writer) (int64, error) {
+type followPosition struct {
+	file   os.FileInfo
+	offset int64
+}
+
+func writeInitialLines(path string, n int, out io.Writer) (followPosition, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return followPosition{}, nil
 	}
 	if err != nil {
-		return 0, err
+		return followPosition{}, err
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
 	if err != nil {
-		return 0, err
+		return followPosition{}, err
 	}
 	if info.IsDir() {
-		return 0, fmt.Errorf("%q is a directory, not a log file", path)
+		return followPosition{}, fmt.Errorf("%q is a directory, not a log file", path)
 	}
 	size := info.Size()
 	if n > 0 {
 		lines, err := readLastLines(io.NewSectionReader(f, 0, size), n)
 		if err != nil {
-			return 0, err
+			return followPosition{}, err
 		}
 		for _, line := range lines {
 			if _, err := fmt.Fprintln(out, line); err != nil {
-				return 0, err
+				return followPosition{}, err
 			}
 		}
 	}
-	return size, nil
+	return followPosition{file: info, offset: size}, nil
 }
 
-func copyAppended(path string, offset int64, out io.Writer) (int64, error) {
-	info, err := os.Stat(path)
+func copyAppended(path string, position followPosition, out io.Writer) (followPosition, error) {
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return followPosition{}, nil
 	}
 	if err != nil {
-		return 0, err
+		return followPosition{}, err
 	}
-	if info.Size() < offset {
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return followPosition{}, err
+	}
+	offset := position.offset
+	if !os.SameFile(position.file, info) || info.Size() < offset {
 		offset = 0
 	}
 	if info.Size() == offset {
-		return offset, nil
+		return followPosition{file: info, offset: offset}, nil
 	}
-	n, err := copyFromOffset(path, offset, out)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
-	}
-	return offset + n, err
-}
-
-func copyFromOffset(path string, offset int64, out io.Writer) (int64, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return 0, err
-	}
-	defer f.Close()
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return 0, err
-	}
-	return io.Copy(out, f)
+	n, err := io.Copy(out, io.NewSectionReader(f, offset, info.Size()-offset))
+	return followPosition{file: info, offset: offset + n}, err
 }
 
 // ClearDailyFiles deletes managed topsag-YYYY-MM-DD.log files in dir.

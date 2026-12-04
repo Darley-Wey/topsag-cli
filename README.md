@@ -83,6 +83,8 @@ topsag scp -q -P 2222 --account ops ./pkg.tar.gz web:/tmp/
 
 - 默认选择目标资产的 `SFTP` 授权账号（可用 `--protocol SSH` 在资产未单独配置 `SFTP` 入口时指定 `SSH` 协议入口）。
 - `-r` / `--recursive` 递归复制目录；`-q` / `--quiet` 静默进度输出（进度始终输出到 stderr，不污染 stdout）；`-P` / `--ssh-port` 指定堡垒机端口（默认 `ssh_port` 配置或 `2222`）。
+- 递归上传拒绝符号链接，递归下载拒绝目标树中的符号链接。新下载文件仅当前用户可读写，新建目录只保留来源目录的所有者权限。
+- 每个文件先写入同目录的临时文件，传输并关闭成功后再发布。递归传输失败时，已完成的文件会保留。覆盖远端已有文件需要 SFTP 服务端支持替换式重命名。连接中断时，无法清理的远端临时文件以 `.topsag-` 开头。
 - 传输期间同样维持 TopSAG 网页令牌心跳与 SSH 保活，并复用工具独立的 `known_hosts` 主机指纹校验。
 
 ## 配置与凭据
@@ -133,7 +135,7 @@ account = "ops"
 
 完整示例见 [share/config.toml.example](share/config.toml.example)。`asset_id` 使用原始 `_id`，`asset_name` 支持语义名称或完整资产名；索引从零开始，`account_index` 指原始授权账号列表中的位置，列表顺序变化会改变索引含义。
 
-`login` 验证成功后才保存配置和凭据，并保留已有资产别名。密码和会话写入操作系统凭据存储：macOS Keychain、Windows Credential Manager、Linux Secret Service（需可用的桌面密钥环和 D-Bus）。macOS 使用系统自带的 `/usr/bin/security`，无需额外安装。
+`login` 验证成功后才保存配置和凭据，并保留已有资产别名。密码和会话写入操作系统凭据存储：macOS Keychain、Windows Credential Manager、Linux Secret Service（需可用的桌面密钥环和 D-Bus）。macOS 使用系统自带的 `/usr/bin/security`，无需额外安装。`logout` 同时删除该堡垒机账号在旧版 `topsag-ssh` 和 `topsag-ssh-v2` 中的本地密码与会话。
 
 没有凭据存储服务的服务器可使用 `--no-store`；此模式完全不读取或写入密钥环，密码从 `TOPSAG_PASSWORD` 或终端输入获取。不会退回明文密码文件。
 
@@ -152,7 +154,7 @@ topsag assets --forget-session
 
 某些旧堡垒机仅提供 Go 默认禁用的 RSA 密钥交换套件，表现为 `tls: handshake failure`。确认需要兼容后，可使用 `--legacy-tls` 或配置 `legacy_tls = true`，额外启用 RSA/AES-GCM 套件。此选项仍要求 TLS 1.2 或更新版本，也不会关闭证书校验；RSA 密钥交换不具备前向保密性。该开关与 `--insecure` 分别控制套件兼容和证书校验。
 
-SSH 指纹独立保存在配置文件同目录下的 `known_hosts`，可用 `--known-hosts` 指定路径。首次交互连接会显示指纹并询问是否信任；非交互连接遇到未知指纹时退出。确认服务器身份后可使用 `--accept-new` 接受新主机；已保存的指纹发生变化时仍然拒绝连接。
+SSH 指纹独立保存在配置文件同目录下的 `known_hosts`，可用 `--known-hosts` 指定路径。首次交互连接会显示指纹并询问是否信任；非交互连接遇到未知指纹时退出。确认服务器身份后可使用 `--accept-new` 接受新主机；已保存的指纹发生变化时仍然拒绝连接。使用默认配置目录升级时，新版对尚未保存的主机继续核对旧版 `topsag-ssh/known_hosts` 中的指纹。自定义旧配置目录的用户可通过 `--known-hosts` 指向原文件。
 
 ```sh
 topsag ssh web --accept-new
@@ -190,6 +192,8 @@ topsag logs clear                        # 清理受管的按天日志文件（�
 topsag --log-level debug --log-stderr assets
 topsag --log-level debug --log-format json --log-file ./debug.log exec web -- 'uptime'
 ```
+
+传输或服务端返回的错误正文只显示在命令错误输出中，持久化日志和日志镜像仅保留固定的错误类别。
 
 **安全与脱敏保证**：日志永不记录用户密码、Session Token、验证码图片或文本、SSO 临时凭据、HTTP 原始响应体以及 `topsag exec` 远端命令原文（仅记录目标资产、账号、PTY 模式、命令字节数与退出码）。
 

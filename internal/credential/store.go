@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/Darley-Wey/topsag-cli/v2/internal/topsag"
@@ -34,6 +35,22 @@ func (System) Delete(service, account string) error {
 	}
 	return nil
 }
+
+// ClearLogin removes current and legacy keys for the same bastion account.
+func ClearLogin(store Store, account string) error {
+	var failures []error
+	for _, service := range []string{
+		SessionService, PasswordService,
+		"topsag-ssh-v2-session", "topsag-ssh-v2-password",
+		"topsag-ssh-session", "topsag-ssh-password",
+	} {
+		if err := store.Delete(service, account); err != nil && !NotFound(err) {
+			failures = append(failures, fmt.Errorf("could not delete %s from the credential store", service))
+		}
+	}
+	return errors.Join(failures...)
+}
+
 func NotFound(err error) bool { return errors.Is(err, keyring.ErrNotFound) }
 func Account(baseURL, username string) string {
 	return strings.TrimRight(baseURL, "/") + "|" + username

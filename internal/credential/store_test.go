@@ -39,3 +39,31 @@ func TestSessionDecodingAndKeyringStorage(t *testing.T) {
 		t.Fatalf("delete missing entry failed: %v", err)
 	}
 }
+
+func TestClearLoginRemovesLegacyEntriesForOnlyThatAccount(t *testing.T) {
+	keyring.MockInit()
+	store := System{}
+	services := []string{
+		PasswordService, SessionService,
+		"topsag-ssh-v2-password", "topsag-ssh-v2-session",
+		"topsag-ssh-password", "topsag-ssh-session",
+	}
+	for _, service := range services {
+		for _, account := range []string{"bastion|alice", "bastion|bob"} {
+			if err := store.Set(service, account, "test-value"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := ClearLogin(store, "bastion|alice"); err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range services {
+		if _, err := store.Get(service, "bastion|alice"); !NotFound(err) {
+			t.Fatalf("%s: Alice's entry should be removed, got %v", service, err)
+		}
+		if value, err := store.Get(service, "bastion|bob"); value != "test-value" || err != nil {
+			t.Fatalf("%s: Bob's entry changed, got %q, %v", service, value, err)
+		}
+	}
+}

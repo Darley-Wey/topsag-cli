@@ -422,14 +422,8 @@ func (a *app) logout(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	account := credential.Account(cfg.BaseURL, cfg.Username)
-	var failures []error
-	for _, service := range []string{credential.SessionService, credential.PasswordService} {
-		if err = a.store.Delete(service, account); err != nil {
-			failures = append(failures, fmt.Errorf("could not delete %s from the credential store", service))
-		}
-	}
-	if len(failures) > 0 {
-		return errors.Join(failures...)
+	if err := credential.ClearLogin(a.store, account); err != nil {
+		return err
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "Removed local password and session. Configuration and active connections are preserved.")
 	return nil
@@ -535,16 +529,14 @@ func (a *app) connect(cmd *cobra.Command, args []string, kind, account string, p
 		})
 	}()
 	defer func() { cancel(); <-done; a.saveCredentials(cmd, cfg, "", client.Session()) }()
-	if knownHosts == "" {
-		knownHosts = filepath.Join(filepath.Dir(a.path), "known_hosts")
-	}
+	knownHosts, legacyKnownHosts := config.KnownHostsPaths(a.path, knownHosts)
 	remote := ""
 	if kind == "exec" {
 		remote = args[1]
 	}
 	code, err := sshclient.Run(ctx, info, sshclient.Options{
 		Command: remote, TTY: kind == "ssh" || tty || !noTTY, Timeout: a.timeout,
-		KnownHosts: config.ExpandPath(knownHosts), AcceptNew: acceptNew,
+		KnownHosts: knownHosts, LegacyKnownHosts: legacyKnownHosts, AcceptNew: acceptNew,
 		ConfirmHost: func(label string) (bool, error) {
 			if !isTerminal(cmd.InOrStdin()) {
 				return false, nil

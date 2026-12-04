@@ -349,11 +349,10 @@ type dailyFileWriter struct {
 	now          func() time.Time
 	onError      func(error)
 
-	file        *os.File
-	currentDate string
-	cleaned     bool
-	failed      bool
-	closed      bool
+	file    *os.File
+	cleaned bool
+	failed  bool
+	closed  bool
 }
 
 func (w *dailyFileWriter) openExplicit() error {
@@ -398,31 +397,27 @@ func (w *dailyFileWriter) Write(p []byte) (int, error) {
 	}
 
 	now := w.now()
-	today := now.Format(dailyDateLayout)
-	if w.file == nil || w.currentDate != today {
-		if w.file != nil {
-			_ = w.file.Close()
-			w.file = nil
-		}
+	if !w.cleaned {
 		if err := os.MkdirAll(w.dir, 0700); err != nil {
 			w.failLocked(err)
 			return len(p), nil
 		}
-		path := DailyFilePath(w.dir, now)
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-		if err != nil {
-			w.failLocked(err)
-			return len(p), nil
-		}
-		w.file = f
-		w.currentDate = today
-		if !w.cleaned && w.maxDays > 0 {
-			w.cleaned = true
+		w.cleaned = true
+		if w.maxDays > 0 {
 			_, _ = ClearDailyFiles(w.dir, w.maxDays, now)
 		}
 	}
 
-	if _, err := w.file.Write(p); err != nil {
+	// Open the daily path for every record so clearing or replacing the log
+	// redirects the next write, even while a command is still running.
+	f, err := os.OpenFile(DailyFilePath(w.dir, now), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		w.failLocked(err)
+		return len(p), nil
+	}
+	_, writeErr := f.Write(p)
+	closeErr := f.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
 		w.failLocked(err)
 	}
 	return len(p), nil
@@ -548,6 +543,24 @@ var sensitiveExactKeys = map[string]bool{
 }
 
 func redactAttr(_ []string, a slog.Attr) slog.Attr {
+	// Error messages may embed arbitrary transport or server text. Log only a
+	// fixed category and leave the original error available to the CLI caller.
+	switch a.Key {
+	case "err", "error":
+		err, _ := a.Value.Any().(error)
+		switch {
+		case errors.Is(err, context.Canceled):
+			return slog.String(a.Key, "canceled")
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
+			return slog.String(a.Key, "timeout")
+		case errors.Is(err, os.ErrNotExist):
+			return slog.String(a.Key, "not_found")
+		case errors.Is(err, os.ErrPermission):
+			return slog.String(a.Key, "permission_denied")
+		default:
+			return slog.String(a.Key, "failed")
+		}
+	}
 	if isSensitiveKey(a.Key) {
 		return slog.String(a.Key, "[REDACTED]")
 	}

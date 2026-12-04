@@ -21,23 +21,24 @@ import (
 )
 
 type Options struct {
-	Command        string
-	TTY            bool
-	Timeout        time.Duration
-	KnownHosts     string
-	AcceptNew      bool
-	ConfirmHost    func(string) (bool, error)
-	Stdin          io.Reader
-	Stdout, Stderr io.Writer
-	Logger         *slog.Logger
-	OnRawTTY       func(entering bool)
+	Command          string
+	TTY              bool
+	Timeout          time.Duration
+	KnownHosts       string
+	LegacyKnownHosts string
+	AcceptNew        bool
+	ConfirmHost      func(string) (bool, error)
+	Stdin            io.Reader
+	Stdout, Stderr   io.Writer
+	Logger           *slog.Logger
+	OnRawTTY         func(entering bool)
 }
 
 func HostKeyCallback(path string, acceptNew bool, confirm func(string) (bool, error)) (ssh.HostKeyCallback, error) {
-	return hostKeyCallbackWithLogger(path, acceptNew, confirm, logging.Discard())
+	return hostKeyCallbackWithLogger(path, "", acceptNew, confirm, logging.Discard())
 }
 
-func hostKeyCallbackWithLogger(path string, acceptNew bool, confirm func(string) (bool, error), logger *slog.Logger) (ssh.HostKeyCallback, error) {
+func hostKeyCallbackWithLogger(path, legacyPath string, acceptNew bool, confirm func(string) (bool, error), logger *slog.Logger) (ssh.HostKeyCallback, error) {
 	if logger == nil {
 		logger = logging.Discard()
 	}
@@ -67,6 +68,24 @@ func hostKeyCallbackWithLogger(path string, acceptNew bool, confirm func(string)
 		if !errors.As(err, &mismatch) || len(mismatch.Want) > 0 {
 			logger.Warn("ssh host key mismatch", "host", host, "key_type", key.Type(), "fingerprint", fp)
 			return fmt.Errorf("SSH host key rejected for %s; verify the server and %s: %w", host, path, err)
+		}
+		if legacyPath != "" {
+			legacyCheck, readErr := knownhosts.New(legacyPath)
+			switch {
+			case errors.Is(readErr, os.ErrNotExist):
+			case readErr != nil:
+				return fmt.Errorf("read previous SSH host keys: %w", readErr)
+			default:
+				legacyErr := legacyCheck(host, remote, key)
+				if legacyErr == nil {
+					logger.Debug("ssh host key verified", "host", host, "key_type", key.Type(), "fingerprint", fp)
+					return nil
+				}
+				var unknown *knownhosts.KeyError
+				if !errors.As(legacyErr, &unknown) || len(unknown.Want) > 0 {
+					return fmt.Errorf("SSH host key rejected for %s; verify the server and %s: %w", host, legacyPath, legacyErr)
+				}
+			}
 		}
 		accept := acceptNew
 		decision := "accepted_new"
@@ -98,11 +117,12 @@ func hostKeyCallbackWithLogger(path string, acceptNew bool, confirm func(string)
 }
 
 type dialOptions struct {
-	Timeout     time.Duration
-	KnownHosts  string
-	AcceptNew   bool
-	ConfirmHost func(string) (bool, error)
-	Logger      *slog.Logger
+	Timeout          time.Duration
+	KnownHosts       string
+	LegacyKnownHosts string
+	AcceptNew        bool
+	ConfirmHost      func(string) (bool, error)
+	Logger           *slog.Logger
 }
 
 func dialSSH(ctx context.Context, info topsag.Connection, o dialOptions, mode string, tty bool) (*ssh.Client, net.Conn, context.CancelFunc, error) {
@@ -114,7 +134,7 @@ func dialSSH(ctx context.Context, info topsag.Connection, o dialOptions, mode st
 	if logger == nil {
 		logger = logging.Discard()
 	}
-	check, err := hostKeyCallbackWithLogger(o.KnownHosts, o.AcceptNew, o.ConfirmHost, logger)
+	check, err := hostKeyCallbackWithLogger(o.KnownHosts, o.LegacyKnownHosts, o.AcceptNew, o.ConfirmHost, logger)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -187,11 +207,12 @@ func Run(ctx context.Context, info topsag.Connection, o Options) (code int, runE
 	}
 	address := net.JoinHostPort(info.Host, strconv.Itoa(info.Port))
 	client, conn, cancel, err := dialSSH(ctx, info, dialOptions{
-		Timeout:     o.Timeout,
-		KnownHosts:  o.KnownHosts,
-		AcceptNew:   o.AcceptNew,
-		ConfirmHost: o.ConfirmHost,
-		Logger:      logger,
+		Timeout:          o.Timeout,
+		KnownHosts:       o.KnownHosts,
+		LegacyKnownHosts: o.LegacyKnownHosts,
+		AcceptNew:        o.AcceptNew,
+		ConfirmHost:      o.ConfirmHost,
+		Logger:           logger,
 	}, mode, o.TTY)
 	if err != nil {
 		return 255, err

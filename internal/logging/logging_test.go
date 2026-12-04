@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -253,6 +254,7 @@ func TestPauseStderrAndJSONRedaction(t *testing.T) {
 		"token_rotated", true,
 		"password_source", "keyring",
 		"command_bytes", 19,
+		"err", fmt.Errorf("remote detail private-marker: %w", context.DeadlineExceeded),
 	)
 
 	h.PauseStderr(true)
@@ -279,7 +281,7 @@ func TestPauseStderrAndJSONRedaction(t *testing.T) {
 	}
 
 	// Verify strict redaction and safe metadata retention in JSON output.
-	for _, secret := range []string{"hunter2", "tok-secret-123", "enc-secret", "9876", "SuperSecret"} {
+	for _, secret := range []string{"hunter2", "tok-secret-123", "enc-secret", "9876", "SuperSecret", "private-marker"} {
 		if strings.Contains(fileText, secret) || strings.Contains(stderrText, secret) {
 			t.Fatalf("secret %q leaked into logs", secret)
 		}
@@ -293,6 +295,9 @@ func TestPauseStderrAndJSONRedaction(t *testing.T) {
 		if rec[key] != "[REDACTED]" {
 			t.Fatalf("expected %s to be [REDACTED], got %v", key, rec[key])
 		}
+	}
+	if rec["err"] != "timeout" {
+		t.Fatalf("expected safe error category, got %v", rec["err"])
 	}
 	if rec["token_rotated"] != true || rec["password_source"] != "keyring" || rec["command_bytes"] != float64(19) {
 		t.Fatalf("safe metadata keys were altered: %+v", rec)
@@ -414,4 +419,48 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.w.Write(p)
+}
+
+func TestManagedWriterAfterClear(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	h, err := Setup(Options{Dir: dir, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	h.Logger().Warn("before clearing")
+	if removed, err := ClearDailyFiles(dir, 0, now); err != nil || removed != 1 {
+		t.Fatalf("clear active daily log: removed=%d, err=%v", removed, err)
+	}
+	h.Logger().Warn("after clearing")
+	data, err := os.ReadFile(h.FilePath())
+	if err != nil || !strings.Contains(string(data), "after clearing") || strings.Contains(string(data), "before clearing") {
+		t.Fatalf("recreated log = %q, %v", data, err)
+	}
+}
+
+func TestFollowReadsReplacementFromStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daily.log")
+	if err := os.WriteFile(path, []byte("old record\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	position, err := writeInitialLines(path, 1, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	replacement := "first replacement record\nsecond replacement record\n"
+	if err := os.WriteFile(path, []byte(replacement), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copyAppended(path, position, &out); err != nil {
+		t.Fatal(err)
+	}
+	if want := "old record\n" + replacement; out.String() != want {
+		t.Fatalf("follow output = %q, want %q", out.String(), want)
+	}
 }

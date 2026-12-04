@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -230,6 +231,37 @@ func TestCopySingleFileLargeBinaryAndDirectoryRoundTrip(t *testing.T) {
 		t.Fatalf("recursive download mismatch: %q %q (%v %v)", b1, b2, err, err2)
 	}
 
+	if runtime.GOOS != "windows" {
+		for name, want := range map[string]os.FileMode{outDir: 0700, filepath.Join(outDir, "a.txt"): 0600} {
+			info, err := os.Stat(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != want {
+				t.Errorf("%s: mode = %o, want %o", name, got, want)
+			}
+		}
+	}
+
+	// A successful transfer publishes over an existing regular file.
+	if err := os.WriteFile(srcFile, []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	options := CopyOptions{
+		Direction: CopyUpload, LocalPath: srcFile, RemotePath: "~/blob.bin",
+		KnownHosts: knownHosts, Quiet: true, Timeout: 5 * time.Second,
+	}
+	if _, err := Copy(context.Background(), conn, options); err != nil {
+		t.Fatalf("replace uploaded file: %v", err)
+	}
+	options.Direction, options.LocalPath = CopyDownload, filepath.Join(dlDir, "blob.bin")
+	if _, err := Copy(context.Background(), conn, options); err != nil {
+		t.Fatalf("replace downloaded file: %v", err)
+	}
+	if data, err := os.ReadFile(options.LocalPath); err != nil || string(data) != "replacement" {
+		t.Fatalf("replacement contents = %q, %v", data, err)
+	}
+
 	// 5. Verify no credentials leaked into logs.
 	logs := logBuf.String()
 	for _, secret := range []string{"sftp-user", "sftp-secret-pass"} {
@@ -239,15 +271,47 @@ func TestCopySingleFileLargeBinaryAndDirectoryRoundTrip(t *testing.T) {
 	}
 }
 
-func TestSafeJoinLocalBlocksPathTraversal(t *testing.T) {
-	root := t.TempDir()
-	for _, bad := range []string{"../escape", "a/../../escape", "/etc/passwd"} {
-		if _, err := safeJoinLocal(root, bad); err == nil {
-			t.Fatalf("accepted unsafe relative path %q", bad)
+func TestDownloadEntryName(t *testing.T) {
+	for _, bad := range []string{"", ".", "..", "parent/child"} {
+		if _, err := downloadEntryName(bad); err == nil {
+			t.Fatalf("accepted invalid entry name %q", bad)
 		}
 	}
-	good, err := safeJoinLocal(root, "sub/file.txt")
-	if err != nil || good != filepath.Join(root, "sub", "file.txt") {
-		t.Fatalf("rejected safe path: %q %v", good, err)
+	if got, err := downloadEntryName("file.txt"); err != nil || got != "file.txt" {
+		t.Fatalf("downloadEntryName = %q, %v", got, err)
+	}
+}
+
+func TestRecursiveCopyRejectsLocalSymlinks(t *testing.T) {
+	remote, local := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(local, "real"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(local, "linked")); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		t.Fatal(err)
+	}
+	conn := newSFTPServer(t, remote)
+	options := CopyOptions{
+		Direction: CopyUpload, LocalPath: local, RemotePath: "~/upload",
+		Recursive: true, KnownHosts: filepath.Join(t.TempDir(), "known_hosts"),
+		AcceptNew: true, Quiet: true, Timeout: 5 * time.Second,
+	}
+	if _, err := Copy(context.Background(), conn, options); err == nil || !strings.Contains(err.Error(), "linked") {
+		t.Fatalf("recursive upload symlink error = %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(remote, "download", "linked"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	options.Direction, options.RemotePath = CopyDownload, "~/download"
+	explicit := filepath.Join(t.TempDir(), "download")
+	if err := os.Rename(local, explicit); err != nil {
+		t.Fatal(err)
+	}
+	options.LocalPath = filepath.Dir(explicit)
+	if _, err := Copy(context.Background(), conn, options); err == nil || !strings.Contains(err.Error(), "linked") {
+		t.Fatalf("recursive download symlink error = %v", err)
 	}
 }

@@ -41,12 +41,32 @@ func DefaultPath() string {
 	if path := os.Getenv("TOPSAG_CONFIG"); path != "" {
 		return ExpandPath(path)
 	}
+	return filepath.Join(defaultConfigDir(), "topsag-cli", "config.toml")
+}
+
+// KnownHostsPaths returns the trust file beside the config and, for the
+// standard config location, the previous release's trust file.
+func KnownHostsPaths(configPath, explicitPath string) (primary, legacy string) {
+	if explicitPath != "" {
+		return ExpandPath(explicitPath), ""
+	}
+	base := defaultConfigDir()
+	dir := filepath.Dir(ExpandPath(configPath))
+	primary = filepath.Join(dir, "known_hosts")
+	if dir != filepath.Join(base, "topsag-cli") {
+		return primary, ""
+	}
+	legacy = filepath.Join(base, "topsag-ssh", "known_hosts")
+	return primary, legacy
+}
+
+func defaultConfigDir() string {
 	dir := os.Getenv("XDG_CONFIG_HOME")
 	if dir == "" {
 		home, _ := os.UserHomeDir()
 		dir = filepath.Join(home, ".config")
 	}
-	return filepath.Join(dir, "topsag-cli", "config.toml")
+	return dir
 }
 
 func ExpandPath(path string) string {

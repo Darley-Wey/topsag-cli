@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -243,19 +242,17 @@ func (a *app) scp(cmd *cobra.Command, src, dst string, opts scpFlags) error {
 	}()
 	defer func() { cancel(); <-done; a.saveCredentials(cmd, cfg, "", client.Session()) }()
 
-	knownHosts := opts.knownHosts
-	if knownHosts == "" {
-		knownHosts = filepath.Join(filepath.Dir(a.path), "known_hosts")
-	}
+	knownHosts, legacyKnownHosts := config.KnownHostsPaths(a.path, opts.knownHosts)
 	_, err = sshclient.Copy(ctx, info, sshclient.CopyOptions{
-		Direction:  spec.direction,
-		LocalPath:  spec.localPath,
-		RemotePath: spec.remotePath,
-		Recursive:  opts.recursive,
-		Quiet:      opts.quiet,
-		Timeout:    a.timeout,
-		KnownHosts: config.ExpandPath(knownHosts),
-		AcceptNew:  opts.acceptNew,
+		Direction:        spec.direction,
+		LocalPath:        spec.localPath,
+		RemotePath:       spec.remotePath,
+		Recursive:        opts.recursive,
+		Quiet:            opts.quiet,
+		Timeout:          a.timeout,
+		KnownHosts:       knownHosts,
+		LegacyKnownHosts: legacyKnownHosts,
+		AcceptNew:        opts.acceptNew,
 		ConfirmHost: func(label string) (bool, error) {
 			if !isTerminal(cmd.InOrStdin()) {
 				return false, nil

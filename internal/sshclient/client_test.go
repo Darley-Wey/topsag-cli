@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Darley-Wey/topsag-cli/v2/internal/logging"
 	"github.com/Darley-Wey/topsag-cli/v2/internal/topsag"
 	"golang.org/x/crypto/ssh"
 )
@@ -173,6 +174,16 @@ func TestHostKeyTrustAndMismatch(t *testing.T) {
 	check, _ = HostKeyCallback(path, true, nil)
 	if err = check(host, remote, other.PublicKey()); err == nil {
 		t.Fatal("changed key accepted with accept-new")
+	}
+	check, err = hostKeyCallbackWithLogger(filepath.Join(t.TempDir(), "known_hosts"), path, true, nil, logging.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := check(host, remote, s.key.PublicKey()); err != nil {
+		t.Fatalf("legacy host key should be trusted: %v", err)
+	}
+	if err := check(host, remote, other.PublicKey()); err == nil {
+		t.Fatal("changed legacy host key accepted with accept-new")
 	}
 }
 
