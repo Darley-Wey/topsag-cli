@@ -71,6 +71,22 @@ func TestOverwriteKeepsWindowsDACLInheritance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	setParentDACL := func(extra string) {
+		t.Helper()
+		parentSecurity, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + user.User.Sid.String() + ")" + extra)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parentACL, _, err := parentSecurity.DACL()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := windows.SetNamedSecurityInfo(location, windows.SE_FILE_OBJECT,
+			windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, parentACL, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setParentDACL("(A;OICI;FR;;;AN)")
 	security, err := windows.SecurityDescriptorFromString("O:" + user.User.Sid.String())
 	if err != nil {
 		t.Fatal(err)
@@ -141,18 +157,7 @@ func TestOverwriteKeepsWindowsDACLInheritance(t *testing.T) {
 
 	// Change the parent DACL after the overwrite. The replacement should
 	// update just like a newly created child of that directory.
-	parentSecurity, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + user.User.Sid.String() + ")")
-	if err != nil {
-		t.Fatal(err)
-	}
-	parentACL, _, err := parentSecurity.DACL()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := windows.SetNamedSecurityInfo(location, windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, parentACL, nil); err != nil {
-		t.Fatal(err)
-	}
+	setParentDACL("")
 	if err := dir.WriteFile("reference", nil, 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -127,7 +127,7 @@ func Copy(ctx context.Context, info topsag.Connection, o CopyOptions) (CopyResul
 	} else {
 		res, err = copyDownload(ctx, sc, o, logger)
 	}
-	if parent.Err() != nil {
+	if err != nil && parent.Err() != nil {
 		logger.Info("sftp transfer canceled", "addr", address, "direction", o.Direction.String(), "files", res.Files, "bytes", res.Bytes, "duration_ms", time.Since(transferStart).Milliseconds())
 		return res, parent.Err()
 	}
@@ -643,6 +643,9 @@ func downloadDirectory(ctx context.Context, sc *sftp.Client, remotePath string, 
 			return err
 		}
 		if err := setDownloadDirectoryMode(parent, name, info.Mode().Perm()&0700); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if err := publishNewDownload(parent, name, target); err != nil {
