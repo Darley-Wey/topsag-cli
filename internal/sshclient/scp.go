@@ -542,7 +542,7 @@ func downloadDirectory(ctx context.Context, sc *sftp.Client, remotePath string, 
 	}
 	defer dir.Close()
 
-	var published []os.FileInfo
+	var destinations downloadDestinations
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -555,17 +555,8 @@ func downloadDirectory(ctx context.Context, sc *sftp.Client, remotePath string, 
 		if err != nil {
 			return err
 		}
-		current, err := dir.Lstat(localName)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := destinations.check(dir, localName); err != nil {
 			return err
-		}
-		for _, previous := range published {
-			if current == nil {
-				break
-			}
-			if os.SameFile(current, previous) {
-				return fmt.Errorf("remote entries %q and %q map to the same local path", previous.Name(), entry.Name())
-			}
 		}
 
 		remoteEntry := path.Join(remotePath, entry.Name())
@@ -581,11 +572,9 @@ func downloadDirectory(ctx context.Context, sc *sftp.Client, remotePath string, 
 			counter.Files++
 			counter.Bytes += n
 		}
-		written, err := dir.Lstat(localName)
-		if err != nil {
+		if err := destinations.record(dir, localName); err != nil {
 			return err
 		}
-		published = append(published, written)
 	}
 
 	if target != name {
@@ -662,6 +651,42 @@ func downloadFile(ctx context.Context, sc *sftp.Client, remotePath string, dir *
 	prog.finish(n)
 	logger.Debug("sftp downloaded file", "bytes", n, "duration_ms", time.Since(start).Milliseconds())
 	return n, nil
+}
+
+// Compare filesystem identities rather than guessing how this directory
+// handles case, Unicode normalization, or other filename aliases. Only entries
+// already published by this transfer participate in the collision check.
+type downloadDestinations map[string]os.FileInfo
+
+func (d downloadDestinations) check(dir *os.Root, name string) error {
+	if _, exists := d[name]; exists {
+		return fmt.Errorf("multiple remote entries target local name %q", name)
+	}
+	info, err := dir.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for previous, published := range d {
+		if os.SameFile(info, published) {
+			return fmt.Errorf("remote entries %q and %q resolve to the same local destination", previous, name)
+		}
+	}
+	return nil
+}
+
+func (d *downloadDestinations) record(dir *os.Root, name string) error {
+	info, err := dir.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if *d == nil {
+		*d = make(downloadDestinations)
+	}
+	(*d)[name] = info
+	return nil
 }
 
 func downloadEntryName(name string) (string, error) {

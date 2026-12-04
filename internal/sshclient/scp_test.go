@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -340,5 +341,100 @@ func TestRecursiveCopyRejectsLocalSymlinks(t *testing.T) {
 	options.LocalPath = filepath.Dir(explicit)
 	if _, err := Copy(context.Background(), conn, options); err == nil || !strings.Contains(err.Error(), "linked") {
 		t.Fatalf("recursive download symlink error = %v", err)
+	}
+}
+
+func TestUploadRetryKeepsCompletedFilesAndDirectoryModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix directory modes")
+	}
+	remote, local := t.TempDir(), t.TempDir()
+	project := filepath.Join(local, "project")
+	sub := filepath.Join(project, "sub")
+	if err := os.MkdirAll(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sub, 0750); err != nil {
+		t.Fatal(err)
+	}
+	remoteProject := filepath.Join(remote, "project")
+	if err := os.Mkdir(remoteProject, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		filepath.Join(project, "a"): "published before failure",
+		filepath.Join(sub, "a"):     "published on retry",
+	} {
+		if err := os.WriteFile(name, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(sub, "z")
+	if err := os.Symlink("a", link); err != nil {
+		t.Fatal(err)
+	}
+	conn := newSFTPServer(t, remote)
+	options := CopyOptions{
+		Direction: CopyUpload, LocalPath: project, RemotePath: "~/",
+		Recursive: true, KnownHosts: filepath.Join(t.TempDir(), "known_hosts"),
+		AcceptNew: true, Quiet: true, Timeout: 5 * time.Second,
+	}
+	if res, err := Copy(context.Background(), conn, options); err == nil || res.Files != 1 {
+		t.Fatalf("first attempt: res=%+v err=%v", res, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(remoteProject, "a")); err != nil || string(data) != "published before failure" {
+		t.Fatalf("completed file after failure: %q, %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(remoteProject, "sub")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed upload published an incomplete subtree: %v", err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(project, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Copy(context.Background(), conn, options); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(remoteProject, "sub", "a")); err != nil || string(data) != "published on retry" {
+		t.Fatalf("completed subtree after retry: %q, %v", data, err)
+	}
+	for name, want := range map[string]os.FileMode{remoteProject: 0700, filepath.Join(remoteProject, "sub"): 0750} {
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s: mode %o, want %o", name, got, want)
+		}
+	}
+}
+
+func TestDownloadDestinationsUsesLocalFilesystemIdentity(t *testing.T) {
+	dir, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	if err := dir.WriteFile("Example", []byte("preexisting"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var destinations downloadDestinations
+	if err := destinations.check(dir, "Example"); err != nil {
+		t.Fatalf("first entry may overwrite a preexisting file: %v", err)
+	}
+	if err := destinations.record(dir, "Example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := destinations.check(dir, "Example"); err == nil {
+		t.Fatal("accepted a duplicate name")
+	}
+	_, aliasErr := dir.Lstat("example")
+	if aliasErr != nil && !errors.Is(aliasErr, os.ErrNotExist) {
+		t.Fatal(aliasErr)
+	}
+	if err := destinations.check(dir, "example"); (err != nil) != (aliasErr == nil) {
+		t.Fatalf("case variant: filesystem lookup = %v, check = %v", aliasErr, err)
 	}
 }
