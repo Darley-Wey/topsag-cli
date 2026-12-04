@@ -102,7 +102,7 @@ func NormalizeFormat(s string) (string, error) {
 	}
 }
 
-// DefaultDir returns the OS-standard log directory for topsag-ssh.
+// DefaultDir returns the OS-standard log directory for topsag-cli.
 func DefaultDir() string {
 	return defaultDirForGOOS(runtime.GOOS, os.Getenv, os.UserHomeDir, os.UserConfigDir)
 }
@@ -111,7 +111,7 @@ func defaultDirForGOOS(goos string, getenv func(string) string, userHomeDir, use
 	switch goos {
 	case "darwin":
 		home, _ := userHomeDir()
-		return filepath.Join(home, "Library", "Logs", "topsag-ssh")
+		return filepath.Join(home, "Library", "Logs", "topsag-cli")
 	case "windows":
 		base := getenv("LOCALAPPDATA")
 		if base == "" {
@@ -122,14 +122,14 @@ func defaultDirForGOOS(goos string, getenv func(string) string, userHomeDir, use
 				base = filepath.Join(home, "AppData", "Local")
 			}
 		}
-		return filepath.Join(base, "topsag-ssh", "logs")
+		return filepath.Join(base, "topsag-cli", "logs")
 	default:
 		state := getenv("XDG_STATE_HOME")
 		if state == "" {
 			home, _ := userHomeDir()
 			state = filepath.Join(home, ".local", "state")
 		}
-		return filepath.Join(state, "topsag-ssh")
+		return filepath.Join(state, "topsag-cli")
 	}
 }
 

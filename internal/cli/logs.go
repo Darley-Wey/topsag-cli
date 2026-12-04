@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/config"
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/logging"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/config"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/logging"
 	"github.com/spf13/cobra"
 )
 

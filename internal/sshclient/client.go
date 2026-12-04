@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/logging"
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/topsag"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/logging"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/topsag"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 	"golang.org/x/term"

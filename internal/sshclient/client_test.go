@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/topsag"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/topsag"
 	"golang.org/x/crypto/ssh"
 )
 

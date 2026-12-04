@@ -14,12 +14,12 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/captcha"
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/config"
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/credential"
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/logging"
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/sshclient"
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/topsag"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/captcha"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/config"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/credential"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/logging"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/sshclient"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/topsag"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -91,7 +91,7 @@ func New(version string) *cobra.Command {
 	root := &cobra.Command{Use: "topsag", Short: "Connect to TopSAG assets from an independent SSH client", Version: version, SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
 	f := root.PersistentFlags()
-	f.StringVar(&a.path, "config", config.DefaultPath(), "Tool configuration file (TOPSAG_SSH_CONFIG)")
+	f.StringVar(&a.path, "config", config.DefaultPath(), "Tool configuration file (TOPSAG_CONFIG)")
 	f.StringVar(&a.url, "url", "", "Bastion HTTPS URL")
 	f.StringVar(&a.username, "username", "", "TopSAG username")
 	f.BoolVar(&a.insecure, "insecure", false, "Skip HTTPS certificate verification")

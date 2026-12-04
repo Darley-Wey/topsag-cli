@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/logging"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/logging"
 )
 
 var ErrAuthExpired = errors.New("TopSAG session expired")

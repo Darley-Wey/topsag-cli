@@ -10,8 +10,8 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/config"
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/topsag"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/config"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/topsag"
 )
 
 func quoteArgument(s string) string {

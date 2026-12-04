@@ -1,4 +1,4 @@
-module github.com/Darley-Wey/topsag-ssh/v2
+module github.com/Darley-Wey/topsag-cli/v2
 
 go 1.26.0
 

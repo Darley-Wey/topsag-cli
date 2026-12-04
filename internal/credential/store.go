@@ -7,13 +7,12 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/topsag"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/topsag"
 	"github.com/zalando/go-keyring"
 )
 
-// v2 has its own entries: go-keyring's encoding must not corrupt v1's raw values.
-const PasswordService = "topsag-ssh-v2-password"
-const SessionService = "topsag-ssh-v2-session"
+const PasswordService = "topsag-cli-password"
+const SessionService = "topsag-cli-session"
 
 type Store interface {
 	Get(service, account string) (string, error)
@@ -24,21 +23,16 @@ type Store interface {
 type System struct{}
 
 func (System) Get(service, account string) (string, error) {
-	value, err := keyring.Get(service, account)
-	if errors.Is(err, keyring.ErrNotFound) {
-		return keyring.Get(strings.Replace(service, "-v2-", "-", 1), account)
-	}
-	return value, err
+	return keyring.Get(service, account)
 }
-func (System) Set(service, account, value string) error { return keyring.Set(service, account, value) }
+func (System) Set(service, account, value string) error {
+	return keyring.Set(service, account, value)
+}
 func (System) Delete(service, account string) error {
-	var failures []error
-	for _, name := range []string{service, strings.Replace(service, "-v2-", "-", 1)} {
-		if err := keyring.Delete(name, account); err != nil && !errors.Is(err, keyring.ErrNotFound) {
-			failures = append(failures, err)
-		}
+	if err := keyring.Delete(service, account); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		return err
 	}
-	return errors.Join(failures...)
+	return nil
 }
 func NotFound(err error) bool { return errors.Is(err, keyring.ErrNotFound) }
 func Account(baseURL, username string) string {

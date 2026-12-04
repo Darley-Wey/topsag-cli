@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/config"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/config"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/spf13/cobra"
 )

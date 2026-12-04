@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/logging"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/logging"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -38,7 +38,7 @@ type Config struct {
 }
 
 func DefaultPath() string {
-	if path := os.Getenv("TOPSAG_SSH_CONFIG"); path != "" {
+	if path := os.Getenv("TOPSAG_CONFIG"); path != "" {
 		return ExpandPath(path)
 	}
 	dir := os.Getenv("XDG_CONFIG_HOME")
@@ -46,7 +46,7 @@ func DefaultPath() string {
 		home, _ := os.UserHomeDir()
 		dir = filepath.Join(home, ".config")
 	}
-	return filepath.Join(dir, "topsag-ssh", "config.toml")
+	return filepath.Join(dir, "topsag-cli", "config.toml")
 }
 
 func ExpandPath(path string) string {

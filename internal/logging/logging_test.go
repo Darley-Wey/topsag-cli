@@ -19,12 +19,12 @@ func TestDefaultDirForGOOS(t *testing.T) {
 	cfg := func() (string, error) { return "/home/alice/AppData/Roaming", nil }
 
 	gotDarwin := defaultDirForGOOS("darwin", func(string) string { return "" }, home, cfg)
-	if gotDarwin != filepath.Join("/home/alice", "Library", "Logs", "topsag-ssh") {
+	if gotDarwin != filepath.Join("/home/alice", "Library", "Logs", "topsag-cli") {
 		t.Fatalf("darwin dir = %q", gotDarwin)
 	}
 
 	gotLinuxDefault := defaultDirForGOOS("linux", func(string) string { return "" }, home, cfg)
-	if gotLinuxDefault != filepath.Join("/home/alice", ".local", "state", "topsag-ssh") {
+	if gotLinuxDefault != filepath.Join("/home/alice", ".local", "state", "topsag-cli") {
 		t.Fatalf("linux default dir = %q", gotLinuxDefault)
 	}
 
@@ -34,7 +34,7 @@ func TestDefaultDirForGOOS(t *testing.T) {
 		}
 		return ""
 	}, home, cfg)
-	if gotLinuxXDG != filepath.Join("/var/state", "topsag-ssh") {
+	if gotLinuxXDG != filepath.Join("/var/state", "topsag-cli") {
 		t.Fatalf("linux xdg dir = %q", gotLinuxXDG)
 	}
 
@@ -44,7 +44,7 @@ func TestDefaultDirForGOOS(t *testing.T) {
 		}
 		return ""
 	}, home, cfg)
-	if gotWin != filepath.Join(`C:\Users\alice\AppData\Local`, "topsag-ssh", "logs") {
+	if gotWin != filepath.Join(`C:\Users\alice\AppData\Local`, "topsag-cli", "logs") {
 		t.Fatalf("windows dir = %q", gotWin)
 	}
 }

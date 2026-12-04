@@ -87,7 +87,7 @@ topsag scp -q -P 2222 --account ops ./pkg.tar.gz web:/tmp/
 
 ## 配置与凭据
 
-默认读取 `~/.config/topsag-ssh/config.toml`；设置 `XDG_CONFIG_HOME` 时使用其下的 `topsag-ssh/config.toml`。可通过 `TOPSAG_SSH_CONFIG` 或 `--config` 指定文件。
+默认读取 `~/.config/topsag-cli/config.toml`；设置 `XDG_CONFIG_HOME` 时使用其下的 `topsag-cli/config.toml`。可通过 `TOPSAG_CONFIG` 或 `--config` 指定文件。
 
 可以直接从命令行持久化修改连接设置，不需要先登录或连通堡垒机：
 
@@ -108,7 +108,7 @@ topsag login
 
 普通连接命令上的 `--url`、`--legacy-tls` 等参数只影响当前调用；使用 `config set` 持久化。`config show/get` 显示文件中的设置与内置默认值。修改域名或用户名后，凭据按新 URL 和用户名独立查找，不会把原网站的密码复制到新网站。
 
-配置缺失、域名/DNS/网络错误、HTTPS 证书错误或 TLS 握手失败时，CLI 会在错误中列出实际使用的配置文件和对应的修改命令。指定了 `--config` 或 `TOPSAG_SSH_CONFIG` 时，引导命令也会指向该文件。错误处理不会自动修改设置或关闭校验。登录被拒绝时提示检查用户名和密码，额外网页认证仍需在网页完成；SSH 端口连接失败会给出 SSH 端口引导，避免混淆网站 HTTPS 与 SSH。
+配置缺失、域名/DNS/网络错误、HTTPS 证书错误或 TLS 握手失败时，CLI 会在错误中列出实际使用的配置文件和对应的修改命令。指定了 `--config` 或 `TOPSAG_CONFIG` 时，引导命令也会指向该文件。错误处理不会自动修改设置或关闭校验。登录被拒绝时提示检查用户名和密码，额外网页认证仍需在网页完成；SSH 端口连接失败会给出 SSH 端口引导，避免混淆网站 HTTPS 与 SSH。
 
 例如，需要持久化旧站点的 TLS 兼容设置时：
 
@@ -168,9 +168,9 @@ topsag ssh web --ssh-port 2222
 
 默认日志目录遵循各平台规范：
 
-- macOS：`~/Library/Logs/topsag-ssh/`
-- Linux / Unix：`$XDG_STATE_HOME/topsag-ssh/`（未设置时回退 `~/.local/state/topsag-ssh/`）
-- Windows：`%LOCALAPPDATA%\topsag-ssh\logs\`
+- macOS：`~/Library/Logs/topsag-cli/`
+- Linux / Unix：`$XDG_STATE_HOME/topsag-cli/`（未设置时回退 `~/.local/state/topsag-cli/`）
+- Windows：`%LOCALAPPDATA%\topsag-cli\logs\`
 
 配置优先级为 **CLI 参数 > 环境变量 > `config.toml`**：
 

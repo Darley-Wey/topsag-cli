@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/logging"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/logging"
 	"github.com/pelletier/go-toml/v2"
 )
 
