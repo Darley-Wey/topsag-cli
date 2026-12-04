@@ -2,6 +2,7 @@ package sshclient
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/Darley-Wey/topsag-cli/v2/internal/fileaccess"
@@ -52,5 +53,64 @@ func TestPrivateDownloadACLRemainsAfterPublication(t *testing.T) {
 	}
 	if after := readACL("published"); after != before {
 		t.Fatalf("publication changed ACL: %q != %q", after, before)
+	}
+}
+
+func TestOverwriteKeepsWindowsDACLInheritance(t *testing.T) {
+	dir, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	if err := dir.WriteFile("existing", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	daclState := func(name string) (bool, string) {
+		t.Helper()
+		f, err := dir.Open(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		if err != nil {
+			t.Fatal(err)
+		}
+		control, _, err := sd.Control()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// SDDL prefixes include auto-inheritance flags that Windows may
+		// recalculate. Compare entries and the protected bit separately.
+		dacl := sd.String()
+		entries := ""
+		if start := strings.IndexByte(dacl, '('); start >= 0 {
+			entries = dacl[start:]
+		}
+		return control&windows.SE_DACL_PROTECTED != 0, entries
+	}
+	protected, acl := daclState("existing")
+	if protected {
+		t.Fatal("test file did not inherit its DACL")
+	}
+	existing, err := dir.Lstat("existing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged, err := openPrivateDownloadFile(dir, "staged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveErr := preserveDownloadPermissions(staged, dir, "existing", existing)
+	closeErr := staged.Close()
+	if saveErr != nil || closeErr != nil {
+		t.Fatalf("preserve DACL: %v, close: %v", saveErr, closeErr)
+	}
+	if err := dir.Rename("staged", "existing"); err != nil {
+		t.Fatal(err)
+	}
+	gotProtected, gotACL := daclState("existing")
+	if gotProtected != protected || gotACL != acl {
+		t.Fatalf("replaced DACL %q (protected=%v), want %q (protected=%v)", gotACL, gotProtected, acl, protected)
 	}
 }

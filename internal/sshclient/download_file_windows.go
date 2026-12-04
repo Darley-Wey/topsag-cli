@@ -103,10 +103,33 @@ func preserveDownloadPermissions(dst *os.File, dir *os.Root, name string, existi
 	if err != nil {
 		return err
 	}
-	// Use a protected DACL so Windows does not add broader inherited rights
-	// from the temporary file's parent while applying the existing entries.
-	return windows.SetSecurityInfo(windows.Handle(dst.Fd()), windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+	control, _, err := security.Control()
+	if err != nil {
+		return err
+	}
+	inheritance := windows.SECURITY_INFORMATION(windows.UNPROTECTED_DACL_SECURITY_INFORMATION)
+	if control&windows.SE_DACL_PROTECTED != 0 {
+		inheritance = windows.PROTECTED_DACL_SECURITY_INFORMATION
+	}
+	// Restore whether this file inherits access rules from its parent as well
+	// as its current entries. The staging and destination share that parent.
+	handle := windows.Handle(dst.Fd())
+	if err := windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|inheritance, nil, nil, dacl, nil); err != nil {
+		return err
+	}
+	applied, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	appliedControl, _, err := applied.Control()
+	if err != nil {
+		return err
+	}
+	if appliedControl&windows.SE_DACL_PROTECTED != control&windows.SE_DACL_PROTECTED {
+		return fmt.Errorf("could not preserve the Windows download's DACL inheritance")
+	}
+	return nil
 }
 
 // Unix directory modes have no Windows equivalent. The protected ACL of
