@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -268,7 +269,20 @@ func (a *app) scp(cmd *cobra.Command, src, dst string, opts scpFlags) error {
 		if errors.Is(err, context.Canceled) {
 			return &ExitError{Code: 130, Err: err}
 		}
-		return a.sshError(err)
+		return a.sshError(scpDisplayError{err})
 	}
 	return nil
 }
+
+// A remote peer can supply error and path text. Preserve the error chain
+// for classification while escaping control characters shown on stderr.
+type scpDisplayError struct {
+	error
+}
+
+func (e scpDisplayError) Error() string {
+	quoted := strconv.QuoteToGraphic(e.error.Error())
+	return quoted[1 : len(quoted)-1]
+}
+
+func (e scpDisplayError) Unwrap() error { return e.error }

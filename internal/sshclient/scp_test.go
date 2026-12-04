@@ -256,10 +256,7 @@ func TestCopySingleFileLargeBinaryAndDirectoryRoundTrip(t *testing.T) {
 		}
 	}
 
-	// A successful transfer publishes over an existing regular file.
-	if err := os.Chmod(filepath.Join(remoteRoot, "blob.bin"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	// Uploads refuse to replace an existing remote file without its ACL.
 	if err := os.WriteFile(srcFile, []byte("replacement"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -267,24 +264,23 @@ func TestCopySingleFileLargeBinaryAndDirectoryRoundTrip(t *testing.T) {
 		Direction: CopyUpload, LocalPath: srcFile, RemotePath: "~/blob.bin",
 		KnownHosts: knownHosts, Quiet: true, Timeout: 5 * time.Second,
 	}
-	if _, err := Copy(context.Background(), conn, options); err != nil {
+	if _, err := Copy(context.Background(), conn, options); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("replace uploaded file: %v", err)
 	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(filepath.Join(remoteRoot, "blob.bin"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() != 0600 {
-			t.Fatalf("existing remote file mode = %o, want 600", info.Mode().Perm())
-		}
+	if data, err := os.ReadFile(filepath.Join(remoteRoot, "blob.bin")); err != nil || !bytes.Equal(data, payload) {
+		t.Fatalf("existing remote file changed: %v", err)
 	}
+
+	// Downloads may replace a local file while preserving its access policy.
 	options.Direction, options.LocalPath = CopyDownload, filepath.Join(dlDir, "blob.bin")
+	if err := os.WriteFile(options.LocalPath, []byte("replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := Copy(context.Background(), conn, options); err != nil {
 		t.Fatalf("replace downloaded file: %v", err)
 	}
-	if data, err := os.ReadFile(options.LocalPath); err != nil || string(data) != "replacement" {
-		t.Fatalf("replacement contents = %q, %v", data, err)
+	if data, err := os.ReadFile(options.LocalPath); err != nil || !bytes.Equal(data, payload) {
+		t.Fatalf("replacement contents = %d bytes, %v", len(data), err)
 	}
 
 	// 5. Verify no credentials leaked into logs.
@@ -409,6 +405,7 @@ func TestUploadRetryKeepsCompletedFilesAndDirectoryModes(t *testing.T) {
 	if err := os.Chmod(project, 0755); err != nil {
 		t.Fatal(err)
 	}
+	options.LocalPath, options.RemotePath = sub, "~/project/"
 	if _, err := Copy(context.Background(), conn, options); err != nil {
 		t.Fatal(err)
 	}
@@ -495,14 +492,14 @@ func TestPublishNewDownloadKeepsExistingFile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := publishNewDownload(root, "staged", "existing"); err == nil {
+	if err := publishNewDownloadFile(root, "staged", "existing"); err == nil {
 		t.Fatal("publication replaced the existing file")
 	}
 	content, err := root.ReadFile("existing")
 	if err != nil || string(content) != "existing" {
 		t.Fatalf("existing file changed: %q, %v", content, err)
 	}
-	if err := publishNewDownload(root, "staged", "new"); err != nil {
+	if err := publishNewDownloadFile(root, "staged", "new"); err != nil {
 		t.Fatalf("publish to free filename: %v", err)
 	}
 }

@@ -80,9 +80,24 @@ func preserveDownloadPermissions(dst *os.File, dir *os.Root, name string, existi
 	if err != nil || !os.SameFile(opened, existing) {
 		return fmt.Errorf("could not verify the original download destination")
 	}
-	security, err := windows.GetSecurityInfo(windows.Handle(src.Fd()), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	security, err := windows.GetSecurityInfo(windows.Handle(src.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
 		return err
+	}
+	owner, _, err := security.Owner()
+	if err != nil {
+		return err
+	}
+	stagedSecurity, err := windows.GetSecurityInfo(windows.Handle(dst.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	stagedOwner, _, err := stagedSecurity.Owner()
+	if err != nil {
+		return err
+	}
+	if owner == nil || stagedOwner == nil || !owner.Equals(stagedOwner) {
+		return fmt.Errorf("cannot replace a Windows download owned by another user")
 	}
 	dacl, _, err := security.DACL()
 	if err != nil {

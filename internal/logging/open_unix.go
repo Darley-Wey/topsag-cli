@@ -9,7 +9,7 @@ import (
 )
 
 func openPrivateLog(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NONBLOCK, 0600)
 	if err != nil {
 		return nil, err
 	}

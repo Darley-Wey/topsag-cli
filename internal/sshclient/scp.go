@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Darley-Wey/topsag-cli/v2/internal/logging"
@@ -257,17 +258,24 @@ func copyUpload(ctx context.Context, sc *sftp.Client, o CopyOptions, logger *slo
 
 func uploadDirectory(ctx context.Context, sc *sftp.Client, root *os.Root, localPath, target string, info os.FileInfo, o CopyOptions, logger *slog.Logger) (res CopyResult, err error) {
 	remotePath := target
+	published := false
 	existing, err := sc.Lstat(target)
 	if errors.Is(err, os.ErrNotExist) {
-		remotePath = path.Join(path.Dir(target), ".topsag-"+rand.Text())
+		container := path.Join(path.Dir(target), ".topsag-"+rand.Text())
+		if err := createPrivateRemoteDir(sc, container); err != nil {
+			return res, err
+		}
+		defer func() {
+			if cleanupErr := discardRemoteTree(sc, container); cleanupErr != nil {
+				err = errors.Join(err, fmt.Errorf("clean up remote staging directory %q: %w", container, cleanupErr))
+			}
+		}()
+		remotePath = path.Join(container, "tree")
 		if err := createPrivateRemoteDir(sc, remotePath); err != nil {
 			return res, err
 		}
 		defer func() {
-			if err != nil {
-				if cleanupErr := discardRemoteTree(sc, remotePath); cleanupErr != nil {
-					err = errors.Join(err, fmt.Errorf("clean up remote staging directory %q: %w", remotePath, cleanupErr))
-				}
+			if err != nil && !published {
 				res = CopyResult{}
 			}
 		}()
@@ -315,11 +323,21 @@ func uploadDirectory(ctx context.Context, sc *sftp.Client, root *os.Root, localP
 		}
 	}
 	if remotePath != target {
-		if err := sc.Chmod(remotePath, info.Mode().Perm()); err != nil {
-			return res, fmt.Errorf("set remote directory permissions for %s: %w", target, err)
+		mode := info.Mode().Perm()
+		// A cross-directory rename can require owner write access to
+		// update the moved directory's parent entry.
+		publishMode := mode | 0200
+		if err := sc.Chmod(remotePath, publishMode); err != nil {
+			return res, fmt.Errorf("prepare remote directory permissions for %q: %w", target, err)
 		}
 		if err := sc.Rename(remotePath, target); err != nil {
 			return res, fmt.Errorf("could not confirm publication of remote directory %q: %w", target, err)
+		}
+		published = true
+		if publishMode != mode {
+			if err := sc.Chmod(target, mode); err != nil {
+				return res, fmt.Errorf("remote directory %q was published but final permissions could not be confirmed: %w", target, err)
+			}
 		}
 	}
 	return res, nil
@@ -379,20 +397,6 @@ func discardRemoteTree(sc *sftp.Client, name string) error {
 	return sc.RemoveDirectory(name)
 }
 
-func statUploadDestination(sc *sftp.Client, name string) (os.FileInfo, error) {
-	info, err := sc.Lstat(name)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return nil, nil
-	case err != nil:
-		return nil, err
-	case !info.Mode().IsRegular():
-		return nil, fmt.Errorf("remote upload destination %q is not a regular file", name)
-	default:
-		return info, nil
-	}
-}
-
 func uploadFile(ctx context.Context, sc *sftp.Client, root *os.Root, localPath, remotePath string, info os.FileInfo, o CopyOptions, logger *slog.Logger) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -415,13 +419,10 @@ func uploadFile(ctx context.Context, sc *sftp.Client, root *os.Root, localPath, 
 		return 0, fmt.Errorf("upload source changed: %s", localPath)
 	}
 
-	existing, err := statUploadDestination(sc, remotePath)
-	if err != nil {
+	if _, err := sc.Lstat(remotePath); err == nil {
+		return 0, fmt.Errorf("remote upload destination %q already exists; SFTP cannot preserve its access policy on replacement", remotePath)
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return 0, err
-	}
-	_, canReplace := sc.HasExtension("posix-rename@openssh.com")
-	if existing != nil && !canReplace {
-		return 0, fmt.Errorf("SFTP server cannot safely replace existing file %q", remotePath)
 	}
 	stageDir := path.Join(path.Dir(remotePath), ".topsag-"+rand.Text())
 	if err := createPrivateRemoteDir(sc, stageDir); err != nil {
@@ -450,47 +451,20 @@ func uploadFile(ctx context.Context, sc *sftp.Client, root *os.Root, localPath, 
 	if err := ctx.Err(); err != nil {
 		return n, err
 	}
-	mode := opened.Mode().Perm()
-	rename := sc.Rename
-	if existing != nil {
-		current, err := statUploadDestination(sc, remotePath)
-		if err != nil {
-			return n, err
-		}
-		if current == nil {
-			return n, fmt.Errorf("remote upload destination changed during transfer: %q", remotePath)
-		}
-		if err := preserveRemoteUploadOwnership(sc, staged, current); err != nil {
-			return n, fmt.Errorf("preserve ownership of remote file %q: %w", remotePath, err)
-		}
-		mode = current.Mode().Perm()
-		rename = sc.PosixRename
-	}
-	if err := sc.Chmod(staged, mode); err != nil {
+	if err := sc.Chmod(staged, opened.Mode().Perm()); err != nil {
 		return n, fmt.Errorf("set remote file permissions for %q: %w", remotePath, err)
 	}
-	if err := rename(staged, remotePath); err != nil {
+	publish := sc.Rename
+	if _, supported := sc.HasExtension("hardlink@openssh.com"); supported {
+		// Linking an unpublished inode fails atomically if the target exists.
+		publish = sc.Link
+	}
+	if err := publish(staged, remotePath); err != nil {
 		return n, fmt.Errorf("could not confirm publication of remote file %q: %w", remotePath, err)
 	}
 	prog.finish(n)
 	logger.Debug("sftp uploaded file", "bytes", n, "duration_ms", time.Since(start).Milliseconds())
 	return n, nil
-}
-
-func preserveRemoteUploadOwnership(sc *sftp.Client, staged string, previous os.FileInfo) error {
-	stagedInfo, err := sc.Stat(staged)
-	if err != nil {
-		return err
-	}
-	before, ok := previous.Sys().(*sftp.FileStat)
-	after, known := stagedInfo.Sys().(*sftp.FileStat)
-	if !ok || !known {
-		return errors.New("SFTP server did not report file ownership")
-	}
-	if before.UID == after.UID && before.GID == after.GID {
-		return nil
-	}
-	return sc.Chown(staged, int(before.UID), int(before.GID))
 }
 
 func copyDownload(ctx context.Context, sc *sftp.Client, o CopyOptions, logger *slog.Logger) (CopyResult, error) {
@@ -772,7 +746,12 @@ func downloadFile(ctx context.Context, sc *sftp.Client, remotePath string, dir *
 	}
 	publish := dir.Rename
 	if existing == nil {
-		publish = func(staged, target string) error { return publishNewDownload(dir, staged, target) }
+		publish = func(staged, target string) error { return publishNewDownloadFile(dir, staged, target) }
+	} else {
+		current, err := dir.Lstat(localName)
+		if err != nil || !os.SameFile(existing, current) {
+			return n, fmt.Errorf("download destination changed before publication: %q", localName)
+		}
 	}
 	if err := publish(staged, localName); err != nil {
 		return n, fmt.Errorf("publish downloaded file %q: %w", localName, err)
@@ -816,6 +795,22 @@ func (d *downloadDestinations) record(dir *os.Root, name string) error {
 		*d = make(downloadDestinations)
 	}
 	(*d)[name] = info
+	return nil
+}
+
+func publishNewDownloadFile(dir *os.Root, staged, target string) error {
+	err := publishNewDownload(dir, staged, target)
+	if !errors.Is(err, syscall.ENOSYS) && !errors.Is(err, syscall.ENOTSUP) && !errors.Is(err, syscall.EINVAL) {
+		return err
+	}
+	// Some filesystems reject exclusive rename but still implement
+	// an atomic link that refuses to replace an existing file.
+	if err := dir.Link(staged, target); err != nil {
+		return err
+	}
+	if err := dir.Remove(staged); err != nil {
+		return fmt.Errorf("published download but could not remove staging file: %w", err)
+	}
 	return nil
 }
 
