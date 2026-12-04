@@ -15,15 +15,26 @@ import (
 	"time"
 
 	"github.com/Darley-Wey/topsag-cli/v2/internal/config"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/credential"
 	"github.com/Darley-Wey/topsag-cli/v2/internal/topsag"
 	"github.com/spf13/cobra"
 )
 
-type fakeStore struct{ writes, deletes int }
+type fakeStore struct {
+	writes, deletes int
+	deleted         map[string]string
+}
 
 func (s *fakeStore) Get(_, _ string) (string, error) { return "", nil }
 func (s *fakeStore) Set(_, _, _ string) error        { s.writes++; return nil }
-func (s *fakeStore) Delete(_, _ string) error        { s.deletes++; return nil }
+func (s *fakeStore) Delete(service, account string) error {
+	s.deletes++
+	if s.deleted == nil {
+		s.deleted = make(map[string]string)
+	}
+	s.deleted[service] = account
+	return nil
+}
 
 func TestFailedLoginPreservesConfigAndCredentials(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -191,5 +202,28 @@ func TestLogoutStillClearsCredentialsWithInvalidLogConfig(t *testing.T) {
 	}
 	if store.deletes != 6 {
 		t.Fatalf("credential deletions = %d, want 6", store.deletes)
+	}
+}
+
+func TestLogoutIgnoresInvalidLogSettings(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	contents := "base_url = 'https://example.test'\nusername = 'alice'\nlog_level = 123\n"
+	if err := os.WriteFile(p, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeStore{}
+	a := &app{path: p, timeout: time.Second, store: store}
+	cmd := &cobra.Command{Use: "logout"}
+	cmd.SetOut(&bytes.Buffer{})
+	if err := a.logout(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range []string{credential.PasswordService, credential.SessionService} {
+		if got := store.deleted[service]; got != "https://example.test|alice@default" {
+			t.Fatalf("deleted %s for account %q", service, got)
+		}
+	}
+	if _, err := a.prepare(&cobra.Command{Use: "assets"}, false); err == nil {
+		t.Fatal("normal config loading accepted invalid logging settings")
 	}
 }

@@ -369,6 +369,18 @@ func TestUploadRetryKeepsCompletedFilesAndDirectoryModes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	locked := filepath.Join(sub, "locked")
+	if err := os.Mkdir(locked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "data"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0700) })
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(remoteProject, "sub", "locked"), 0700) })
 	link := filepath.Join(sub, "z")
 	if err := os.Symlink("a", link); err != nil {
 		t.Fatal(err)
@@ -387,6 +399,9 @@ func TestUploadRetryKeepsCompletedFilesAndDirectoryModes(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(remoteProject, "sub")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("failed upload published an incomplete subtree: %v", err)
+	}
+	if leftovers, err := filepath.Glob(filepath.Join(remoteProject, ".topsag-*")); err != nil || len(leftovers) != 0 {
+		t.Fatalf("failed upload left staging trees: %v, %v", leftovers, err)
 	}
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
@@ -475,5 +490,34 @@ func TestProgressEscapesControlCharacters(t *testing.T) {
 	p.finish(1)
 	if got := out.String(); strings.Count(got, "\n") != 1 || strings.Contains(got, "\x1b") {
 		t.Fatalf("progress includes unescaped filename: %q", got)
+	}
+}
+
+func TestDownloadRollbackRestoresDirectoryAccess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix directory modes")
+	}
+	dir, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	child := filepath.Join("staged", "nested")
+	if err := dir.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.WriteFile(filepath.Join(child, "file"), []byte("staged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{child, "staged"} {
+		if err := dir.Chmod(name, 0500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := discardDownloadTree(dir, "staged"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dir.Lstat("staged"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staging tree remains: %v", err)
 	}
 }

@@ -337,16 +337,8 @@ func createPrivateRemoteDir(sc *sftp.Client, name string) error {
 	return nil
 }
 
+// Restore owner access and delete only entries within this staging tree.
 func discardRemoteTree(sc *sftp.Client, name string) error {
-	resetErr := restoreRemoteDirectoryAccess(sc, name)
-	removeErr := sc.RemoveAll(name)
-	if removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
-		return nil
-	}
-	return errors.Join(resetErr, removeErr)
-}
-
-func restoreRemoteDirectoryAccess(sc *sftp.Client, name string) error {
 	info, err := sc.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -366,15 +358,25 @@ func restoreRemoteDirectoryAccess(sc *sftp.Client, name string) error {
 	}
 	var failures []error
 	for _, entry := range entries {
+		base := entry.Name()
+		if base == "" || base == "." || base == ".." || strings.Contains(base, "/") {
+			return fmt.Errorf("invalid remote staging entry %q", base)
+		}
+		child := path.Join(name, base)
+		var err error
 		if entry.IsDir() {
-			entryName := entry.Name()
-			if entryName == "." || entryName == ".." || path.Base(entryName) != entryName {
-				return fmt.Errorf("invalid staging directory entry %q", entryName)
-			}
-			failures = append(failures, restoreRemoteDirectoryAccess(sc, path.Join(name, entryName)))
+			err = discardRemoteTree(sc, child)
+		} else {
+			err = sc.Remove(child)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			failures = append(failures, err)
 		}
 	}
-	return errors.Join(failures...)
+	if err := errors.Join(failures...); err != nil {
+		return err
+	}
+	return sc.RemoveDirectory(name)
 }
 
 func statUploadDestination(sc *sftp.Client, name string) (os.FileInfo, error) {
@@ -652,7 +654,7 @@ func downloadDirectory(ctx context.Context, sc *sftp.Client, remotePath string, 
 			return err
 		}
 		if err := publishDownloadDirectory(parent, name, target); err != nil {
-			return fmt.Errorf("publish download directory %q: %w", target, err)
+			return fmt.Errorf("publish download directory %q without replacing an existing destination: %w", target, err)
 		}
 		res.Files += counter.Files
 		res.Bytes += counter.Bytes
