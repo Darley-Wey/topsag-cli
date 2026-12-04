@@ -110,6 +110,8 @@ func TestOverwriteKeepsWindowsDACLInheritance(t *testing.T) {
 		if start := strings.IndexByte(dacl, '('); start >= 0 {
 			entries = dacl[start:]
 		}
+		// Inherit-only propagation flags apply to children, not this file.
+		entries = strings.NewReplacer("OI", "", "CI", "", "NP", "").Replace(entries)
 		return control&windows.SE_DACL_PROTECTED != 0, entries
 	}
 	protected, acl := daclState("existing")
@@ -135,5 +137,28 @@ func TestOverwriteKeepsWindowsDACLInheritance(t *testing.T) {
 	gotProtected, gotACL := daclState("existing")
 	if gotProtected != protected || gotACL != acl {
 		t.Fatalf("replaced DACL %q (protected=%v), want %q (protected=%v)", gotACL, gotProtected, acl, protected)
+	}
+
+	// Change the parent DACL after the overwrite. The replacement should
+	// update just like a newly created child of that directory.
+	parentSecurity, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + user.User.Sid.String() + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentACL, _, err := parentSecurity.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(location, windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, parentACL, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.WriteFile("reference", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	gotProtected, gotACL = daclState("existing")
+	wantProtected, wantACL := daclState("reference")
+	if gotACL == acl || gotACL != wantACL || gotProtected != wantProtected {
+		t.Fatalf("after parent change: replaced DACL %q (protected=%v), want %q (protected=%v)", gotACL, gotProtected, wantACL, wantProtected)
 	}
 }
