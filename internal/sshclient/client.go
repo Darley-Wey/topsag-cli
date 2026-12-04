@@ -97,6 +97,65 @@ func hostKeyCallbackWithLogger(path string, acceptNew bool, confirm func(string)
 	}, nil
 }
 
+type dialOptions struct {
+	Timeout     time.Duration
+	KnownHosts  string
+	AcceptNew   bool
+	ConfirmHost func(string) (bool, error)
+	Logger      *slog.Logger
+}
+
+func dialSSH(ctx context.Context, info topsag.Connection, o dialOptions, mode string, tty bool) (*ssh.Client, net.Conn, context.CancelFunc, error) {
+	timeout := o.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	logger := o.Logger
+	if logger == nil {
+		logger = logging.Discard()
+	}
+	check, err := hostKeyCallbackWithLogger(o.KnownHosts, o.AcceptNew, o.ConfirmHost, logger)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	address := net.JoinHostPort(info.Host, strconv.Itoa(info.Port))
+	dialStart := time.Now()
+	logger.Debug("ssh dial start", "addr", address, "mode", mode, "tty", tty, "timeout_ms", timeout.Milliseconds())
+	conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", address)
+	if err != nil {
+		logger.Warn("ssh dial failed", "addr", address, "duration_ms", time.Since(dialStart).Milliseconds(), "err", err)
+		return nil, nil, nil, fmt.Errorf("SSH dial: %w", err)
+	}
+	logger.Debug("ssh tcp connected", "addr", address, "duration_ms", time.Since(dialStart).Milliseconds())
+	dialCtx, cancel := context.WithCancel(ctx)
+	go func() { <-dialCtx.Done(); conn.Close() }()
+	if err = conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		cancel()
+		conn.Close()
+		return nil, nil, nil, err
+	}
+	handshakeStart := time.Now()
+	clientConn, channels, requests, err := ssh.NewClientConn(conn, address, &ssh.ClientConfig{
+		User: info.User, HostKeyCallback: check, Timeout: timeout,
+		Auth: []ssh.AuthMethod{ssh.Password(info.Password), ssh.KeyboardInteractive(func(_ string, _ string, questions []string, _ []bool) ([]string, error) {
+			answers := make([]string, len(questions))
+			for i := range answers {
+				answers[i] = info.Password
+			}
+			return answers, nil
+		})},
+	})
+	if err != nil {
+		logger.Warn("ssh handshake failed", "addr", address, "duration_ms", time.Since(handshakeStart).Milliseconds(), "err", err)
+		cancel()
+		conn.Close()
+		return nil, nil, nil, fmt.Errorf("SSH handshake: %w", err)
+	}
+	logger.Debug("ssh handshake completed", "addr", address, "duration_ms", time.Since(handshakeStart).Milliseconds())
+	client := ssh.NewClient(clientConn, channels, requests)
+	return client, conn, cancel, nil
+}
+
 // Run opens an SSH transport directly; no ssh executable, shell wrapper, or askpass helper is used.
 // Once an exec request has been sent it is never retried, even if the transport fails.
 func Run(ctx context.Context, info topsag.Connection, o Options) (code int, runErr error) {
@@ -126,44 +185,22 @@ func Run(ctx context.Context, info topsag.Connection, o Options) (code int, runE
 	if o.Command != "" {
 		mode = "exec"
 	}
-	check, err := hostKeyCallbackWithLogger(o.KnownHosts, o.AcceptNew, o.ConfirmHost, logger)
-	if err != nil {
-		return 255, err
-	}
 	address := net.JoinHostPort(info.Host, strconv.Itoa(info.Port))
-	dialStart := time.Now()
-	logger.Debug("ssh dial start", "addr", address, "mode", mode, "tty", o.TTY, "timeout_ms", o.Timeout.Milliseconds())
-	conn, err := (&net.Dialer{Timeout: o.Timeout}).DialContext(ctx, "tcp", address)
+	client, conn, cancel, err := dialSSH(ctx, info, dialOptions{
+		Timeout:     o.Timeout,
+		KnownHosts:  o.KnownHosts,
+		AcceptNew:   o.AcceptNew,
+		ConfirmHost: o.ConfirmHost,
+		Logger:      logger,
+	}, mode, o.TTY)
 	if err != nil {
-		logger.Warn("ssh dial failed", "addr", address, "duration_ms", time.Since(dialStart).Milliseconds(), "err", err)
-		return 255, fmt.Errorf("SSH dial: %w", err)
-	}
-	defer conn.Close()
-	logger.Debug("ssh tcp connected", "addr", address, "duration_ms", time.Since(dialStart).Milliseconds())
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() { <-ctx.Done(); conn.Close() }()
-	if err = conn.SetDeadline(time.Now().Add(o.Timeout)); err != nil {
 		return 255, err
 	}
-	handshakeStart := time.Now()
-	clientConn, channels, requests, err := ssh.NewClientConn(conn, address, &ssh.ClientConfig{
-		User: info.User, HostKeyCallback: check, Timeout: o.Timeout,
-		Auth: []ssh.AuthMethod{ssh.Password(info.Password), ssh.KeyboardInteractive(func(_ string, _ string, questions []string, _ []bool) ([]string, error) {
-			answers := make([]string, len(questions))
-			for i := range answers {
-				answers[i] = info.Password
-			}
-			return answers, nil
-		})},
-	})
-	if err != nil {
-		logger.Warn("ssh handshake failed", "addr", address, "duration_ms", time.Since(handshakeStart).Milliseconds(), "err", err)
-		return 255, fmt.Errorf("SSH handshake: %w", err)
-	}
-	logger.Debug("ssh handshake completed", "addr", address, "duration_ms", time.Since(handshakeStart).Milliseconds())
-	client := ssh.NewClient(clientConn, channels, requests)
+	defer cancel()
+	defer conn.Close()
 	defer client.Close()
+	ctx, cancelSession := context.WithCancel(ctx)
+	defer cancelSession()
 	session, err := client.NewSession()
 	if err != nil {
 		logger.Warn("ssh session open failed", "addr", address, "err", err)

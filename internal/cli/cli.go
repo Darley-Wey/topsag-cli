@@ -154,7 +154,7 @@ func New(version string) *cobra.Command {
 		}
 		root.AddCommand(child)
 	}
-	root.AddCommand(a.configCommand(), a.logsCommand(), login, logout, assets, &cobra.Command{Use: "version", Short: "Print version", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) { fmt.Fprintln(cmd.OutOrStdout(), version) }})
+	root.AddCommand(a.configCommand(), a.logsCommand(), a.scpCommand(), login, logout, assets, &cobra.Command{Use: "version", Short: "Print version", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) { fmt.Fprintln(cmd.OutOrStdout(), version) }})
 	return root
 }
 
@@ -479,25 +479,7 @@ func (a *app) assets(cmd *cobra.Command, client *topsag.Client, cfg config.Confi
 }
 
 func selector(cfg config.Config, target, account string) (topsag.Selector, error) {
-	s := topsag.Selector{Target: target, Account: account}
-	for _, h := range cfg.Hosts {
-		if h.Name != target {
-			continue
-		}
-		if h.Protocol != "" && !strings.EqualFold(h.Protocol, "SSH") {
-			return s, errors.New("this alias uses a non-SSH protocol")
-		}
-		s.Target, s.ID, s.Index = h.AssetName, h.AssetID, h.AssetIndex
-		if s.Target == "" && s.ID == "" && s.Index == nil {
-			zero := 0
-			s.Index = &zero
-		} // v1 alias default
-		if account == "" {
-			s.Account, s.AccountIndex = h.Account, h.AccountIndex
-		}
-		break
-	}
-	return s, nil
+	return selectorForProtocol(cfg, target, account, "SSH")
 }
 
 func (a *app) connect(cmd *cobra.Command, args []string, kind, account string, port int, tty, noTTY, acceptNew bool, knownHosts string) error {

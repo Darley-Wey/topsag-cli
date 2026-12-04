@@ -35,6 +35,9 @@ topsag ssh 192.0.2.10 --account ops
 topsag exec web -- 'hostname; uptime'
 topsag exec web -- 'exit 23'
 echo $?                     # 23
+topsag scp ./app.tar.gz web:/tmp/
+topsag scp web:/var/log/app.log ./
+topsag scp -r ./dist web:/opt/app
 topsag logout
 ```
 
@@ -66,6 +69,21 @@ topsag exec web --no-tty -- 'cat /etc/hosts' > hosts.txt
 PTY 会影响换行、颜色和缓冲方式，远端通常会合并 stdout/stderr。传输二进制或需要分别重定向 stdout/stderr 时使用 `--no-tty`，并先确认当前堡垒机支持大输出。PTY 被拒绝时直接报错，不静默降级。
 
 远端正常退出时返回其退出码；SSH 传输失败或没有收到退出状态时返回 255，命令是否完成可能未知；取消返回 130，其他本地错误返回 1。收到失败后请先确认远端执行结果，再决定是否重试有副作用的命令。
+
+### 文件传输（`scp`）
+
+`topsag scp` 采用类似现代 OpenSSH `scp` 的命令行语法，底层通过堡垒机平行的 `SFTP` 入口和 SFTP subsystem 传输文件，不受非 TTY 8 KB 断连限制，支持大文件与目录递归：
+
+```sh
+topsag scp ./local.txt dev-project-ragflow:/tmp/
+topsag scp dev-project-ragflow:~/remote.log ./
+topsag scp -r ./dist dev-project-ragflow:/opt/app
+topsag scp -q -P 2222 --account ops ./pkg.tar.gz web:/tmp/
+```
+
+- 默认选择目标资产的 `SFTP` 授权账号（可用 `--protocol SSH` 在资产未单独配置 `SFTP` 入口时指定 `SSH` 协议入口）。
+- `-r` / `--recursive` 递归复制目录；`-q` / `--quiet` 静默进度输出（进度始终输出到 stderr，不污染 stdout）；`-P` / `--ssh-port` 指定堡垒机端口（默认 `ssh_port` 配置或 `2222`）。
+- 传输期间同样维持 TopSAG 网页令牌心跳与 SSH 保活，并复用工具独立的 `known_hosts` 主机指纹校验。
 
 ## 配置与凭据
 

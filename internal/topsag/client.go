@@ -375,6 +375,7 @@ func (c *Client) ConnectInfo(ctx context.Context, t Target, port int) (Connectio
 		"asset_name", t.Asset.Name,
 		"asset_ip", t.Asset.IP,
 		"account", t.Account.Name,
+		"protocol", t.Account.Protocol,
 		"ssh_port", port,
 	)
 	u, _ := url.Parse(c.baseURL)
@@ -443,6 +444,7 @@ func (c *Client) ConnectInfo(ctx context.Context, t Target, port int) (Connectio
 		"asset_id", string(t.Asset.ID),
 		"asset_name", t.Asset.Name,
 		"account", t.Account.Name,
+		"protocol", t.Account.Protocol,
 		"ssh_host", server,
 		"ssh_port", port,
 		"fallback_password_used", usedFallback,

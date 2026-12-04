@@ -74,6 +74,7 @@ type Selector struct {
 	Index        *int
 	Account      string
 	AccountIndex *int
+	Protocol     string
 }
 type Target struct {
 	Asset    Asset
@@ -136,9 +137,13 @@ func Select(assets []Asset, s Selector) (Target, error) {
 		return Target{}, errors.New(detail.String())
 	}
 	a := matches[0]
+	wantProto := strings.ToUpper(strings.TrimSpace(s.Protocol))
+	if wantProto == "" {
+		wantProto = "SSH"
+	}
 	var accounts []Account
 	for i, account := range a.Accounts {
-		if !strings.EqualFold(account.Protocol, "SSH") {
+		if !strings.EqualFold(account.Protocol, wantProto) {
 			continue
 		}
 		if s.Account != "" && account.Name != s.Account {
@@ -150,23 +155,40 @@ func Select(assets []Asset, s Selector) (Target, error) {
 		accounts = append(accounts, account)
 	}
 	if len(accounts) == 0 {
-		return Target{}, errors.New("no matching authorized SSH account")
+		return Target{}, fmt.Errorf("no matching authorized %s account", wantProto)
 	}
 	if len(accounts) != 1 {
-		return Target{}, errors.New("multiple SSH accounts; select one with --account or account_index in config")
+		return Target{}, fmt.Errorf("multiple %s accounts; select one with --account or account_index in config", wantProto)
 	}
 	account := accounts[0]
 	if account.AuthType == "1" {
 		return Target{}, errors.New("this account requires the web console; local-client SSO is disabled")
 	}
-	for _, p := range a.Protocols {
-		if strings.EqualFold(p.Name, "SSH") {
-			port, err := strconv.Atoi(string(p.Port))
-			if err != nil || port < 1 || port > 65535 {
-				return Target{}, fmt.Errorf("asset has invalid SSH port %q", p.Port)
-			}
+	if p, ok, err := selectProtocol(a.Protocols, wantProto); err != nil {
+		return Target{}, err
+	} else if ok {
+		return Target{a, account, p}, nil
+	}
+	// Some TopSAG deployments expose SFTP accounts while only listing SSH in asset.protocols.
+	if wantProto == "SFTP" {
+		if p, ok, err := selectProtocol(a.Protocols, "SSH"); err != nil {
+			return Target{}, err
+		} else if ok {
 			return Target{a, account, p}, nil
 		}
 	}
-	return Target{}, errors.New("asset is missing SSH protocol metadata")
+	return Target{}, fmt.Errorf("asset is missing %s protocol metadata", wantProto)
+}
+
+func selectProtocol(protocols []Protocol, want string) (Protocol, bool, error) {
+	for _, p := range protocols {
+		if strings.EqualFold(p.Name, want) {
+			port, err := strconv.Atoi(string(p.Port))
+			if err != nil || port < 1 || port > 65535 {
+				return Protocol{}, false, fmt.Errorf("asset has invalid %s port %q", want, p.Port)
+			}
+			return p, true, nil
+		}
+	}
+	return Protocol{}, false, nil
 }
