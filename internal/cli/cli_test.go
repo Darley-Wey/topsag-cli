@@ -92,7 +92,7 @@ func TestExpiredCacheReauthenticatesOnce(t *testing.T) {
 	c := topsag.NewClient(s.URL, false, time.Second)
 	defer c.Close()
 	c.SetSession(topsag.Session{Token: "stale"})
-	_, err := a.assets(cmd, c, config.Config{BaseURL: s.URL, Username: "alice@default", Language: "zh-cn"})
+	_, err := a.assets(cmd, c, config.Config{BaseURL: s.URL, Username: "alice@default", Language: "zh-cn"}, true)
 	if err != nil || logins != 1 || lists != 2 {
 		t.Fatalf("logins=%d lists=%d err=%v", logins, lists, err)
 	}

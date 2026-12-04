@@ -119,7 +119,7 @@ func New(version string) *cobra.Command {
 		}
 		client := a.client(cfg)
 		defer client.Close()
-		items, err := a.assets(cmd, client, cfg)
+		items, err := a.assets(cmd, client, cfg, true)
 		if err != nil {
 			return a.websiteError(err, cfg)
 		}
@@ -439,7 +439,7 @@ func (a *app) logout(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-func (a *app) assets(cmd *cobra.Command, client *topsag.Client, cfg config.Config) ([]topsag.Asset, error) {
+func (a *app) assets(cmd *cobra.Command, client *topsag.Client, cfg config.Config, persistLogin bool) ([]topsag.Asset, error) {
 	account := credential.Account(cfg.BaseURL, cfg.Username)
 	if a.forgetSession && !a.noStore {
 		if err := a.store.Delete(credential.SessionService, account); err != nil {
@@ -476,7 +476,7 @@ func (a *app) assets(cmd *cobra.Command, client *topsag.Client, cfg config.Confi
 		}
 		items, err = client.Assets(cmd.Context())
 	}
-	if err == nil {
+	if err == nil && persistLogin {
 		a.saveCredentials(cmd, cfg, password, client.Session())
 	}
 	return items, err
@@ -506,7 +506,7 @@ func (a *app) connect(cmd *cobra.Command, args []string, kind, account string, p
 	}
 	client := a.client(cfg)
 	defer client.Close()
-	assets, err := a.assets(cmd, client, cfg)
+	assets, err := a.assets(cmd, client, cfg, true)
 	if err != nil {
 		return a.websiteError(err, cfg)
 	}

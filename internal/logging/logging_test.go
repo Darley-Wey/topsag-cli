@@ -168,7 +168,7 @@ func TestAutoCleanupOnlyDeletesExpiredManagedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.Logger().Info("trigger cleanup")
-	_ = h.Close()
+	defer h.Close()
 
 	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
 		t.Fatal("expected expired daily file to be removed")
@@ -177,6 +177,11 @@ func TestAutoCleanupOnlyDeletesExpiredManagedFiles(t *testing.T) {
 		if _, err := os.Stat(keep); err != nil {
 			t.Fatalf("expected file to remain: %s (%v)", keep, err)
 		}
+	}
+	now = now.AddDate(0, 0, 1)
+	h.Logger().Info("trigger cleanup after rollover")
+	if _, err := os.Stat(edgeKeep); !os.IsNotExist(err) {
+		t.Fatalf("the same writer should remove newly expired logs at rollover: %v", err)
 	}
 }
 

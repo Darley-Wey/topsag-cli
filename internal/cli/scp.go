@@ -207,7 +207,7 @@ func (a *app) scp(cmd *cobra.Command, src, dst string, opts scpFlags) error {
 	}
 	client := a.client(cfg)
 	defer client.Close()
-	assets, err := a.assets(cmd, client, cfg)
+	assets, err := a.assets(cmd, client, cfg, false)
 	if err != nil {
 		return a.websiteError(err, cfg)
 	}
@@ -232,9 +232,6 @@ func (a *app) scp(cmd *cobra.Command, src, dst string, opts scpFlags) error {
 	if err = client.KeepAlive(cmd.Context()); err != nil {
 		return a.websiteError(err, cfg)
 	}
-	// Persist login state before the transfer; its completion must not re-create
-	// a cached session that another invocation may have removed with logout.
-	a.saveCredentials(cmd, cfg, "", client.Session())
 	ctx, cancel := context.WithCancel(cmd.Context())
 	done := make(chan struct{})
 	go func() {

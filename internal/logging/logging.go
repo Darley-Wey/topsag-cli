@@ -380,7 +380,7 @@ type dailyFileWriter struct {
 	now          func() time.Time
 	onError      func(error)
 
-	cleaned      bool
+	cleanupDate  string
 	cleanupRetry time.Time
 	failed       bool
 	closed       bool
@@ -420,12 +420,12 @@ func (w *dailyFileWriter) Write(p []byte) (int, error) {
 		w.reportLocked(err)
 		return len(p), nil
 	}
-	if w.explicitFile == "" && w.maxDays > 0 && !w.cleaned && !now.Before(w.cleanupRetry) {
+	if day := now.Format(dailyDateLayout); w.explicitFile == "" && w.maxDays > 0 && w.cleanupDate != day && !now.Before(w.cleanupRetry) {
 		if _, err := ClearDailyFiles(w.dir, w.maxDays, now); err != nil {
 			w.cleanupRetry = now.Add(time.Minute)
 			w.reportLocked(err)
 		} else {
-			w.cleaned = true
+			w.cleanupDate = day
 		}
 	}
 	_, writeErr := f.Write(p)

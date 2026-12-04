@@ -460,6 +460,9 @@ func uploadFile(ctx context.Context, sc *sftp.Client, root *os.Root, localPath, 
 		if current == nil {
 			return n, fmt.Errorf("remote upload destination changed during transfer: %q", remotePath)
 		}
+		if err := preserveRemoteUploadOwnership(sc, staged, current); err != nil {
+			return n, fmt.Errorf("preserve ownership of remote file %q: %w", remotePath, err)
+		}
 		mode = current.Mode().Perm()
 		rename = sc.PosixRename
 	}
@@ -472,6 +475,22 @@ func uploadFile(ctx context.Context, sc *sftp.Client, root *os.Root, localPath, 
 	prog.finish(n)
 	logger.Debug("sftp uploaded file", "bytes", n, "duration_ms", time.Since(start).Milliseconds())
 	return n, nil
+}
+
+func preserveRemoteUploadOwnership(sc *sftp.Client, staged string, previous os.FileInfo) error {
+	stagedInfo, err := sc.Stat(staged)
+	if err != nil {
+		return err
+	}
+	before, ok := previous.Sys().(*sftp.FileStat)
+	after, known := stagedInfo.Sys().(*sftp.FileStat)
+	if !ok || !known {
+		return errors.New("SFTP server did not report file ownership")
+	}
+	if before.UID == after.UID && before.GID == after.GID {
+		return nil
+	}
+	return sc.Chown(staged, int(before.UID), int(before.GID))
 }
 
 func copyDownload(ctx context.Context, sc *sftp.Client, o CopyOptions, logger *slog.Logger) (CopyResult, error) {

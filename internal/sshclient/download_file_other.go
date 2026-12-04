@@ -9,10 +9,19 @@ import (
 )
 
 func openPrivateDownloadFile(dir *os.Root, name string) (*os.File, error) {
-	return dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	file, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := clearDownloadACL(file); err != nil {
+		_ = file.Close()
+		_ = dir.Remove(name)
+		return nil, err
+	}
+	return file, nil
 }
 
-func preserveDownloadPermissions(dst *os.File, _ *os.Root, _ string, existing os.FileInfo) error {
+func preserveDownloadPermissions(dst *os.File, dir *os.Root, name string, existing os.FileInfo) error {
 	current, err := dst.Stat()
 	if err != nil {
 		return err
@@ -27,7 +36,10 @@ func preserveDownloadPermissions(dst *os.File, _ *os.Root, _ string, existing os
 			return fmt.Errorf("preserve download file ownership: %w", err)
 		}
 	}
-	return dst.Chmod(existing.Mode().Perm())
+	if err := dst.Chmod(existing.Mode().Perm()); err != nil {
+		return err
+	}
+	return copyDownloadACL(dst, dir, name, existing)
 }
 
 func setDownloadDirectoryMode(parent *os.Root, name string, mode os.FileMode) error {
