@@ -541,3 +541,42 @@ func TestDownloadRollbackRestoresDirectoryAccess(t *testing.T) {
 		t.Fatalf("staging tree remains: %v", err)
 	}
 }
+
+func TestUploadPublishesPrivateReadOnlyDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix directory modes")
+	}
+	local, remote := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(local, "entry"), []byte("content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	conn := newSFTPServer(t, remote)
+	opts := CopyOptions{
+		Direction: CopyUpload, LocalPath: local, RemotePath: "~/read-only",
+		Recursive: true, KnownHosts: filepath.Join(t.TempDir(), "known_hosts"),
+		AcceptNew: true, Quiet: true, Timeout: 5 * time.Second,
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(local, 0700)
+		_ = os.Chmod(filepath.Join(remote, "read-only"), 0700)
+	})
+	if err := os.Chmod(local, 0555); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Copy(context.Background(), conn, opts); err == nil || !strings.Contains(err.Error(), "cannot safely publish") {
+		t.Fatalf("unexpected public read-only directory result: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(remote, "read-only")); !os.IsNotExist(err) {
+		t.Fatalf("refused transfer published a destination: %v", err)
+	}
+	if err := os.Chmod(local, 0500); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Copy(context.Background(), conn, opts); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(remote, "read-only"))
+	if err != nil || info.Mode().Perm() != 0500 {
+		t.Fatalf("private directory permissions = %v, %v", info, err)
+	}
+}

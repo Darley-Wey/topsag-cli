@@ -234,7 +234,7 @@ func copyUpload(ctx context.Context, sc *sftp.Client, o CopyOptions, logger *slo
 		if err := sc.MkdirAll(path.Dir(remoteRoot)); err != nil {
 			return res, fmt.Errorf("create remote parent directory: %w", err)
 		}
-		return uploadDirectory(ctx, sc, root, ".", remoteRoot, info, o, logger)
+		return uploadDirectory(ctx, sc, root, ".", remoteRoot, info, o, logger, false)
 	}
 
 	if !info.Mode().IsRegular() {
@@ -256,29 +256,37 @@ func copyUpload(ctx context.Context, sc *sftp.Client, o CopyOptions, logger *slo
 	return res, nil
 }
 
-func uploadDirectory(ctx context.Context, sc *sftp.Client, root *os.Root, localPath, target string, info os.FileInfo, o CopyOptions, logger *slog.Logger) (res CopyResult, err error) {
+func uploadDirectory(ctx context.Context, sc *sftp.Client, root *os.Root, localPath, target string, info os.FileInfo, o CopyOptions, logger *slog.Logger, privateParent bool) (res CopyResult, err error) {
 	remotePath := target
+	mode := info.Mode().Perm()
 	published := false
 	existing, err := sc.Lstat(target)
 	if errors.Is(err, os.ErrNotExist) {
-		container := path.Join(path.Dir(target), ".topsag-"+rand.Text())
-		if err := createPrivateRemoteDir(sc, container); err != nil {
+		staging := path.Join(path.Dir(target), ".topsag-"+rand.Text())
+		// Same-parent rename does not need write access on the moved directory.
+		// A private ancestor keeps child stages private even after final chmod.
+		if !privateParent && mode&0200 == 0 && mode&0077 != 0 {
+			return res, fmt.Errorf("cannot safely publish new read-only remote directory %q with group or other access", target)
+		}
+		if err := createPrivateRemoteDir(sc, staging); err != nil {
 			return res, err
 		}
 		defer func() {
-			if cleanupErr := discardRemoteTree(sc, container); cleanupErr != nil {
-				err = errors.Join(err, fmt.Errorf("clean up remote staging directory %q: %w", container, cleanupErr))
+			if cleanupErr := discardRemoteTree(sc, staging); cleanupErr != nil {
+				err = errors.Join(err, fmt.Errorf("clean up remote staging directory %q: %w", staging, cleanupErr))
 			}
-		}()
-		remotePath = path.Join(container, "tree")
-		if err := createPrivateRemoteDir(sc, remotePath); err != nil {
-			return res, err
-		}
-		defer func() {
 			if err != nil && !published {
 				res = CopyResult{}
 			}
 		}()
+		remotePath = staging
+		if !privateParent && mode&0200 != 0 {
+			remotePath = path.Join(staging, "tree")
+			if err := createPrivateRemoteDir(sc, remotePath); err != nil {
+				return res, err
+			}
+		}
+		privateParent = true
 	} else if err != nil {
 		return res, err
 	} else if !existing.IsDir() {
@@ -301,7 +309,7 @@ func uploadDirectory(ctx context.Context, sc *sftp.Client, root *os.Root, localP
 		remoteEntry := path.Join(remotePath, entry.Name())
 		switch {
 		case entryInfo.IsDir():
-			child, err := uploadDirectory(ctx, sc, root, localEntry, remoteEntry, entryInfo, o, logger)
+			child, err := uploadDirectory(ctx, sc, root, localEntry, remoteEntry, entryInfo, o, logger, privateParent)
 			res.Files += child.Files
 			res.Bytes += child.Bytes
 			if err != nil {
@@ -323,22 +331,13 @@ func uploadDirectory(ctx context.Context, sc *sftp.Client, root *os.Root, localP
 		}
 	}
 	if remotePath != target {
-		mode := info.Mode().Perm()
-		// A cross-directory rename can require owner write access to
-		// update the moved directory's parent entry.
-		publishMode := mode | 0200
-		if err := sc.Chmod(remotePath, publishMode); err != nil {
-			return res, fmt.Errorf("prepare remote directory permissions for %q: %w", target, err)
+		if err := sc.Chmod(remotePath, mode); err != nil {
+			return res, fmt.Errorf("set remote directory permissions for %q: %w", target, err)
 		}
 		if err := sc.Rename(remotePath, target); err != nil {
 			return res, fmt.Errorf("could not confirm publication of remote directory %q: %w", target, err)
 		}
 		published = true
-		if publishMode != mode {
-			if err := sc.Chmod(target, mode); err != nil {
-				return res, fmt.Errorf("remote directory %q was published but final permissions could not be confirmed: %w", target, err)
-			}
-		}
 	}
 	return res, nil
 }
