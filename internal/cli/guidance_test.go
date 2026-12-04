@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/config"
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/topsag"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/config"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/topsag"
 )
 
 func TestWebsiteGuidanceIsSpecificAndKeepsErrorCause(t *testing.T) {

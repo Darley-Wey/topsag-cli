@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"path/filepath"
 	"strconv"
@@ -16,7 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/topsag"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/logging"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/topsag"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -173,6 +175,16 @@ func TestHostKeyTrustAndMismatch(t *testing.T) {
 	if err = check(host, remote, other.PublicKey()); err == nil {
 		t.Fatal("changed key accepted with accept-new")
 	}
+	check, err = hostKeyCallbackWithLogger(filepath.Join(t.TempDir(), "known_hosts"), path, true, nil, logging.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := check(host, remote, s.key.PublicKey()); err != nil {
+		t.Fatalf("legacy host key should be trusted: %v", err)
+	}
+	if err := check(host, remote, other.PublicKey()); err == nil {
+		t.Fatal("changed legacy host key accepted with accept-new")
+	}
 }
 
 func TestCancellationAndLostExitStatus(t *testing.T) {
@@ -207,5 +219,42 @@ func TestCancellationAndLostExitStatus(t *testing.T) {
 				t.Fatal("command was retried")
 			}
 		})
+	}
+}
+
+func TestRunLoggingRedactsCommandAndCredentials(t *testing.T) {
+	s := newServer(t, func(ch ssh.Channel, req *ssh.Request) {
+		req.Reply(true, nil)
+		if req.Type == "exec" {
+			ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+			ch.Close()
+		}
+	}, false)
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	secretCmd := "mysql -uops -pTopSecretPass123 -e 'SELECT 1'"
+	code, err := Run(context.Background(), s.info, Options{
+		Command:    secretCmd,
+		KnownHosts: filepath.Join(t.TempDir(), "known_hosts"),
+		AcceptNew:  true,
+		Timeout:    time.Second,
+		Stdin:      strings.NewReader(""),
+		Stdout:     io.Discard,
+		Stderr:     io.Discard,
+		Logger:     logger,
+	})
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	logs := logBuf.String()
+	for _, want := range []string{"ssh handshake completed", "ssh session started", "ssh session ended", fmt.Sprintf("command_bytes=%d", len(secretCmd))} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("missing expected log %q in:\n%s", want, logs)
+		}
+	}
+	for _, secret := range []string{secretCmd, "TopSecretPass123", s.info.User, s.info.Password} {
+		if strings.Contains(logs, secret) {
+			t.Errorf("secret %q leaked into sshclient logs:\n%s", secret, logs)
+		}
 	}
 }

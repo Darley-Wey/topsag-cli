@@ -7,17 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/captcha"
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/config"
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/credential"
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/sshclient"
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/topsag"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/captcha"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/config"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/credential"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/logging"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/sshclient"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/topsag"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 )
@@ -36,20 +38,63 @@ func (e *ExitError) Error() string {
 func (e *ExitError) Unwrap() error { return e.Err }
 
 type app struct {
-	path, url, username, captchaCode                              string
-	insecure, verifyTLS, legacyTLS, noStore, forgetSession, noOCR bool
-	timeout                                                       time.Duration
-	store                                                         credential.Store
-	warned                                                        bool
-	reader                                                        *bufio.Reader
+	version                                                string
+	path, url, username, captchaCode                       string
+	logLevel, logFormat, logFile                           string
+	insecure, verifyTLS, legacyTLS, noStore, forgetSession bool
+	logStderr                                              bool
+	timeout                                                time.Duration
+	store                                                  credential.Store
+	logHandle                                              *logging.Handle
+	now                                                    func() time.Time
+	warned                                                 bool
+	reader                                                 *bufio.Reader
+}
+
+func (a *app) log() *slog.Logger {
+	if a == nil || a.logHandle == nil {
+		return logging.Discard()
+	}
+	return a.logHandle.Logger()
+}
+
+func (a *app) wrapRunE(fn func(cmd *cobra.Command, args []string) error) func(cmd *cobra.Command, args []string) error {
+	return func(cmd *cobra.Command, args []string) error {
+		if err := a.initLogging(cmd); err != nil {
+			if cmd.Name() != "logout" {
+				return err
+			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: diagnostics unavailable (%v); continuing with logout.\n", err)
+		}
+		defer a.closeLogging()
+		a.log().Info("command start", "cmd", cmd.CommandPath(), "version", a.version, "config", a.configPath())
+		err := fn(cmd, args)
+		if err != nil {
+			code := 1
+			var exitErr *ExitError
+			if errors.As(err, &exitErr) {
+				code = exitErr.Code
+			} else if errors.Is(err, context.Canceled) {
+				code = 130
+			}
+			if exitErr != nil && exitErr.Err == nil {
+				a.log().Info("command exited", "cmd", cmd.CommandPath(), "exit_code", code)
+			} else {
+				a.log().Error("command failed", "cmd", cmd.CommandPath(), "exit_code", code, "err", err)
+			}
+			return err
+		}
+		a.log().Info("command completed", "cmd", cmd.CommandPath())
+		return nil
+	}
 }
 
 func New(version string) *cobra.Command {
-	a := &app{store: credential.System{}}
+	a := &app{version: version, store: credential.System{}}
 	root := &cobra.Command{Use: "topsag", Short: "Connect to TopSAG assets from an independent SSH client", Version: version, SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
 	f := root.PersistentFlags()
-	f.StringVar(&a.path, "config", config.DefaultPath(), "Tool configuration file (TOPSAG_SSH_CONFIG)")
+	f.StringVar(&a.path, "config", config.DefaultPath(), "Tool configuration file (TOPSAG_CONFIG)")
 	f.StringVar(&a.url, "url", "", "Bastion HTTPS URL")
 	f.StringVar(&a.username, "username", "", "TopSAG username")
 	f.BoolVar(&a.insecure, "insecure", false, "Skip HTTPS certificate verification")
@@ -58,25 +103,28 @@ func New(version string) *cobra.Command {
 	f.DurationVar(&a.timeout, "timeout", 30*time.Second, "HTTP request and SSH connection timeout")
 	f.BoolVar(&a.noStore, "no-store", false, "Do not read or write the system credential store")
 	f.BoolVar(&a.forgetSession, "forget-session", false, "Discard cached session before authenticating")
-	f.BoolVar(&a.noOCR, "no-captcha-auto", false, "Enter captcha manually")
 	f.StringVar(&a.captchaCode, "captcha", "", "Captcha for the first fetched image")
+	f.StringVar(&a.logLevel, "log-level", "", "Diagnostic log level: debug, info, warn, error, off (TOPSAG_LOG_LEVEL)")
+	f.StringVar(&a.logFormat, "log-format", "", "Diagnostic log format: text, json (TOPSAG_LOG_FORMAT)")
+	f.StringVar(&a.logFile, "log-file", "", "Write logs to an explicit file path (TOPSAG_LOG_FILE)")
+	f.BoolVar(&a.logStderr, "log-stderr", false, "Mirror diagnostic logs to stderr (TOPSAG_LOG_STDERR)")
 	root.MarkFlagsMutuallyExclusive("insecure", "verify-tls")
-	login := &cobra.Command{Use: "login", Short: "Log in and save configuration and credentials", Args: cobra.NoArgs, RunE: a.login}
-	logout := &cobra.Command{Use: "logout", Short: "Remove this account's local credentials and session", Args: cobra.NoArgs, RunE: a.logout}
+	login := &cobra.Command{Use: "login", Short: "Log in and save configuration and credentials", Args: cobra.NoArgs, RunE: a.wrapRunE(a.login)}
+	logout := &cobra.Command{Use: "logout", Short: "Remove this account's local credentials and session", Args: cobra.NoArgs, RunE: a.wrapRunE(a.logout)}
 	var asJSON bool
-	assets := &cobra.Command{Use: "assets", Short: "List all authorized assets and accounts", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	assets := &cobra.Command{Use: "assets", Short: "List all authorized assets and accounts", Args: cobra.NoArgs, RunE: a.wrapRunE(func(cmd *cobra.Command, _ []string) error {
 		cfg, err := a.prepare(cmd, false)
 		if err != nil {
 			return err
 		}
 		client := a.client(cfg)
 		defer client.Close()
-		items, err := a.assets(cmd, client, cfg)
+		items, err := a.assets(cmd, client, cfg, true)
 		if err != nil {
 			return a.websiteError(err, cfg)
 		}
 		return printAssets(cmd.OutOrStdout(), items, asJSON)
-	}}
+	})}
 	assets.Flags().BoolVar(&asJSON, "json", false, "Emit asset metadata as JSON (no credentials)")
 	for _, name := range []string{"ssh", "exec"} {
 		commandName := name
@@ -95,9 +143,9 @@ func New(version string) *cobra.Command {
 				return errors.New("usage: topsag exec TARGET -- 'COMMAND' (pass the remote shell command as one quoted argument)")
 			}
 			return nil
-		}, RunE: func(cmd *cobra.Command, args []string) error {
+		}, RunE: a.wrapRunE(func(cmd *cobra.Command, args []string) error {
 			return a.connect(cmd, args, commandName, account, sshPort, tty, noTTY, acceptNew, knownHosts)
-		}}
+		})}
 		child.Flags().StringVar(&account, "account", "", "Authorized SSH account name")
 		child.Flags().IntVar(&sshPort, "ssh-port", 0, "Bastion SSH port (default config or 2222)")
 		child.Flags().StringVar(&knownHosts, "known-hosts", "", "Tool-owned known_hosts file (default beside config)")
@@ -109,13 +157,20 @@ func New(version string) *cobra.Command {
 		}
 		root.AddCommand(child)
 	}
-	root.AddCommand(a.configCommand(), login, logout, assets, &cobra.Command{Use: "version", Short: "Print version", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) { fmt.Fprintln(cmd.OutOrStdout(), version) }})
+	root.AddCommand(a.configCommand(), a.logsCommand(), a.scpCommand(), login, logout, assets, &cobra.Command{Use: "version", Short: "Print version", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) { fmt.Fprintln(cmd.OutOrStdout(), version) }})
 	return root
 }
 
 func (a *app) prepare(cmd *cobra.Command, interactive bool) (config.Config, error) {
 	a.path = config.ExpandPath(a.path)
-	cfg, err := config.Load(a.path)
+	var cfg config.Config
+	var err error
+	if cmd.Name() == "logout" {
+		cfg = config.Defaults()
+		cfg.BaseURL, cfg.Username, err = config.LoadAccount(a.path)
+	} else {
+		cfg, err = config.Load(a.path)
+	}
 	if err != nil {
 		return cfg, a.configReadError(err)
 	}
@@ -210,6 +265,7 @@ func (a *app) prompt(cmd *cobra.Command, label, def string) (string, error) {
 
 func (a *app) storeWarning(cmd *cobra.Command) {
 	if !a.warned {
+		a.log().Warn("credential store unavailable")
 		fmt.Fprintln(cmd.ErrOrStderr(), "Credential store unavailable; credentials will not be cached. Use --no-store to disable it explicitly.")
 		a.warned = true
 	}
@@ -217,24 +273,30 @@ func (a *app) storeWarning(cmd *cobra.Command) {
 
 func (a *app) get(cmd *cobra.Command, service, account string) string {
 	if a.noStore {
+		a.log().Debug("credential store lookup skipped", "service", service, "disabled", true)
 		return ""
 	}
 	value, err := a.store.Get(service, account)
 	if err != nil && !credential.NotFound(err) {
+		a.log().Warn("credential store read failed", "service", service, "err", err)
 		a.storeWarning(cmd)
+		return ""
 	}
+	a.log().Debug("credential store lookup", "service", service, "hit", value != "")
 	return value
 }
 
 func (a *app) password(cmd *cobra.Command, cfg config.Config) (string, error) {
-	password := os.Getenv("TOPSAG_PASSWORD")
-	if password == "" {
-		password = a.get(cmd, credential.PasswordService, credential.Account(cfg.BaseURL, cfg.Username))
+	if password := os.Getenv("TOPSAG_PASSWORD"); password != "" {
+		a.log().Debug("password resolved", "password_source", "env")
+		return password, nil
 	}
-	if password != "" {
+	if password := a.get(cmd, credential.PasswordService, credential.Account(cfg.BaseURL, cfg.Username)); password != "" {
+		a.log().Debug("password resolved", "password_source", "keyring")
 		return password, nil
 	}
 	if !isTerminal(cmd.InOrStdin()) {
+		a.log().Warn("password unavailable in non-interactive mode")
 		return "", a.withGuidance(errors.New("password unavailable"), "Log in interactively or supply TOPSAG_PASSWORD for this account:\n  "+a.command("login"))
 	}
 	fmt.Fprint(cmd.ErrOrStderr(), "Password: ")
@@ -264,6 +326,7 @@ func (a *app) password(cmd *cobra.Command, cfg config.Config) (string, error) {
 	if len(b) == 0 {
 		return "", errors.New("password cannot be empty")
 	}
+	a.log().Debug("password resolved", "password_source", "prompt")
 	return string(b), nil
 }
 
@@ -275,18 +338,24 @@ func (a *app) authenticate(cmd *cobra.Command, client *topsag.Client, cfg config
 	const attempts = 5
 	err = client.Login(cmd.Context(), cfg.Username, password, cfg.Language, attempts, func(data []byte, attempt int) (string, error) {
 		if a.captchaCode != "" && attempt == 0 {
+			a.log().Debug("captcha solve", "captcha_attempt", attempt+1, "captcha_source", "flag")
 			return a.captchaCode, nil
 		}
-		if !a.noOCR {
+		interactive := isTerminal(cmd.InOrStdin())
+		if attempt < attempts-1 || !interactive {
 			if code, err := captcha.Recognize(data); err == nil {
+				a.log().Debug("captcha solve", "captcha_attempt", attempt+1, "captcha_source", "ocr", "captcha_ocr_ok", true)
 				return code, nil
+			} else {
+				a.log().Debug("captcha ocr unclear", "captcha_attempt", attempt+1, "captcha_source", "ocr", "captcha_ocr_ok", false, "err", err)
 			}
 			if attempt < attempts-1 {
 				fmt.Fprintf(cmd.ErrOrStderr(), "Captcha unclear; refreshing (%d/%d).\n", attempt+1, attempts)
 				return "", topsag.ErrCaptcha
 			}
 		}
-		if !isTerminal(cmd.InOrStdin()) {
+		if !interactive {
+			a.log().Warn("captcha manual input unavailable in non-interactive mode", "captcha_attempt", attempt+1)
 			return "", errors.New("captcha requires manual input; run topsag login in a terminal")
 		}
 		path := filepath.Join(filepath.Dir(a.path), "captcha.png")
@@ -294,6 +363,8 @@ func (a *app) authenticate(cmd *cobra.Command, client *topsag.Client, cfg config
 			return "", err
 		}
 		defer os.Remove(path)
+		a.log().Debug("captcha manual input requested", "captcha_attempt", attempt+1, "captcha_source", "manual")
+		fmt.Fprintln(cmd.ErrOrStderr(), "Automatic captcha recognition failed; enter captcha manually.")
 		fmt.Fprintf(cmd.ErrOrStderr(), "Open the captcha image: %s\n", path)
 		return a.prompt(cmd, "Captcha", "")
 	})
@@ -323,10 +394,13 @@ func (a *app) saveCredentials(cmd *cobra.Command, cfg config.Config, password st
 }
 
 func (a *app) client(cfg config.Config) *topsag.Client {
-	var options []topsag.ClientOption
+	options := []topsag.ClientOption{
+		topsag.WithLogger(a.log().With("component", "topsag")),
+	}
 	if cfg.LegacyTLS {
 		options = append(options, topsag.WithLegacyTLS())
 	}
+	a.log().Debug("creating topsag client", "base_url", cfg.BaseURL, "insecure", cfg.Insecure, "legacy_tls", cfg.LegacyTLS, "timeout_ms", a.timeout.Milliseconds())
 	return topsag.NewClient(cfg.BaseURL, cfg.Insecure, a.timeout, options...)
 }
 
@@ -358,35 +432,34 @@ func (a *app) logout(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	account := credential.Account(cfg.BaseURL, cfg.Username)
-	var failures []error
-	for _, service := range []string{credential.SessionService, credential.PasswordService} {
-		if err = a.store.Delete(service, account); err != nil {
-			failures = append(failures, fmt.Errorf("could not delete %s from the credential store", service))
-		}
-	}
-	if len(failures) > 0 {
-		return errors.Join(failures...)
+	if err := credential.ClearLogin(a.store, account); err != nil {
+		return err
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "Removed local password and session. Configuration and active connections are preserved.")
 	return nil
 }
 
-func (a *app) assets(cmd *cobra.Command, client *topsag.Client, cfg config.Config) ([]topsag.Asset, error) {
+func (a *app) assets(cmd *cobra.Command, client *topsag.Client, cfg config.Config, persistLogin bool) ([]topsag.Asset, error) {
 	account := credential.Account(cfg.BaseURL, cfg.Username)
 	if a.forgetSession && !a.noStore {
 		if err := a.store.Delete(credential.SessionService, account); err != nil {
 			return nil, errors.New("could not discard cached session")
 		}
+		a.log().Debug("cached session discarded")
 	}
 	if !a.forgetSession {
 		if raw := a.get(cmd, credential.SessionService, account); raw != "" {
 			if s, err := credential.DecodeSession(raw); err == nil {
 				client.SetSession(s)
+				a.log().Debug("cached session loaded")
+			} else {
+				a.log().Warn("cached session invalid; ignoring", "err", err)
 			}
 		}
 	}
 	password := ""
 	if client.Session().Token == "" {
+		a.log().Debug("no cached session token; authenticating")
 		var err error
 		password, err = a.authenticate(cmd, client, cfg)
 		if err != nil {
@@ -395,6 +468,7 @@ func (a *app) assets(cmd *cobra.Command, client *topsag.Client, cfg config.Confi
 	}
 	items, err := client.Assets(cmd.Context())
 	if errors.Is(err, topsag.ErrAuthExpired) {
+		a.log().Warn("cached session expired; re-authenticating")
 		fmt.Fprintln(cmd.ErrOrStderr(), "Session expired; logging in again.")
 		password, err = a.authenticate(cmd, client, cfg)
 		if err != nil {
@@ -402,32 +476,14 @@ func (a *app) assets(cmd *cobra.Command, client *topsag.Client, cfg config.Confi
 		}
 		items, err = client.Assets(cmd.Context())
 	}
-	if err == nil {
+	if err == nil && persistLogin {
 		a.saveCredentials(cmd, cfg, password, client.Session())
 	}
 	return items, err
 }
 
 func selector(cfg config.Config, target, account string) (topsag.Selector, error) {
-	s := topsag.Selector{Target: target, Account: account}
-	for _, h := range cfg.Hosts {
-		if h.Name != target {
-			continue
-		}
-		if h.Protocol != "" && !strings.EqualFold(h.Protocol, "SSH") {
-			return s, errors.New("this alias uses a non-SSH protocol")
-		}
-		s.Target, s.ID, s.Index = h.AssetName, h.AssetID, h.AssetIndex
-		if s.Target == "" && s.ID == "" && s.Index == nil {
-			zero := 0
-			s.Index = &zero
-		} // v1 alias default
-		if account == "" {
-			s.Account, s.AccountIndex = h.Account, h.AccountIndex
-		}
-		break
-	}
-	return s, nil
+	return selectorForProtocol(cfg, target, account, "SSH")
 }
 
 func (a *app) connect(cmd *cobra.Command, args []string, kind, account string, port int, tty, noTTY, acceptNew bool, knownHosts string) error {
@@ -450,7 +506,7 @@ func (a *app) connect(cmd *cobra.Command, args []string, kind, account string, p
 	}
 	client := a.client(cfg)
 	defer client.Close()
-	assets, err := a.assets(cmd, client, cfg)
+	assets, err := a.assets(cmd, client, cfg, true)
 	if err != nil {
 		return a.websiteError(err, cfg)
 	}
@@ -458,6 +514,15 @@ func (a *app) connect(cmd *cobra.Command, args []string, kind, account string, p
 	if err != nil {
 		return err
 	}
+	a.log().Info("target selected",
+		"target", args[0],
+		"asset_id", string(target.Asset.ID),
+		"asset_name", target.Asset.Name,
+		"asset_ip", target.Asset.IP,
+		"account", target.Account.Name,
+		"mode", kind,
+		"ssh_port", port,
+	)
 	info, err := client.ConnectInfo(cmd.Context(), target, port)
 	if err != nil {
 		return a.websiteError(err, cfg)
@@ -474,16 +539,14 @@ func (a *app) connect(cmd *cobra.Command, args []string, kind, account string, p
 		})
 	}()
 	defer func() { cancel(); <-done; a.saveCredentials(cmd, cfg, "", client.Session()) }()
-	if knownHosts == "" {
-		knownHosts = filepath.Join(filepath.Dir(a.path), "known_hosts")
-	}
+	knownHosts, legacyKnownHosts := config.KnownHostsPaths(a.path, knownHosts)
 	remote := ""
 	if kind == "exec" {
 		remote = args[1]
 	}
 	code, err := sshclient.Run(ctx, info, sshclient.Options{
 		Command: remote, TTY: kind == "ssh" || tty || !noTTY, Timeout: a.timeout,
-		KnownHosts: config.ExpandPath(knownHosts), AcceptNew: acceptNew,
+		KnownHosts: knownHosts, LegacyKnownHosts: legacyKnownHosts, AcceptNew: acceptNew,
 		ConfirmHost: func(label string) (bool, error) {
 			if !isTerminal(cmd.InOrStdin()) {
 				return false, nil
@@ -492,6 +555,20 @@ func (a *app) connect(cmd *cobra.Command, args []string, kind, account string, p
 			return sshclient.IsYes(s), err
 		},
 		Stdin: cmd.InOrStdin(), Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(),
+		Logger: a.log().With("component", "ssh"),
+		OnRawTTY: func(entering bool) {
+			if a.logHandle == nil {
+				return
+			}
+			if entering {
+				if path := a.logHandle.FilePath(); a.logHandle.StderrEnabled() && path != "" {
+					fmt.Fprintf(cmd.ErrOrStderr(), "Debug logs paused on stderr during interactive SSH; writing to %s\n", path)
+				}
+				a.logHandle.PauseStderr(true)
+			} else {
+				a.logHandle.PauseStderr(false)
+			}
+		},
 	})
 	if err != nil || code != 0 {
 		return &ExitError{Code: code, Err: a.sshError(err)}
@@ -506,7 +583,6 @@ func printAssets(out io.Writer, items []topsag.Asset, asJSON bool) error {
 		Protocol string `json:"protocol"`
 	}
 	type asset struct {
-		Index     int       `json:"index"`
 		ID        string    `json:"id"`
 		Name      string    `json:"name"`
 		RawID     string    `json:"raw_id"`
@@ -515,9 +591,9 @@ func printAssets(out io.Writer, items []topsag.Asset, asJSON bool) error {
 		Accounts  []account `json:"accounts"`
 	}
 	rows := make([]asset, 0, len(items))
-	for i, item := range items {
+	for _, item := range items {
 		id, name := item.Labels()
-		row := asset{Index: i, ID: id, Name: name, RawID: string(item.ID), AssetName: item.Name, IP: item.IP, Accounts: []account{}}
+		row := asset{ID: id, Name: name, RawID: string(item.ID), AssetName: item.Name, IP: item.IP, Accounts: []account{}}
 		for _, a := range item.Accounts {
 			row.Accounts = append(row.Accounts, account{a.Name, a.Protocol})
 		}
@@ -529,13 +605,13 @@ func printAssets(out io.Writer, items []topsag.Asset, asJSON bool) error {
 		return encoder.Encode(rows)
 	}
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "INDEX\tID\tNAME\tIP\tACCOUNTS")
+	fmt.Fprintln(w, "ID\tNAME\tIP\tACCOUNTS")
 	for _, r := range rows {
 		var accounts []string
 		for _, a := range r.Accounts {
 			accounts = append(accounts, clean(a.Name)+" ("+clean(a.Protocol)+")")
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", r.Index, clean(r.ID), clean(r.Name), clean(r.IP), strings.Join(accounts, ", "))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", clean(r.ID), clean(r.Name), clean(r.IP), strings.Join(accounts, ", "))
 	}
 	return w.Flush()
 }

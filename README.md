@@ -35,6 +35,9 @@ topsag ssh 192.0.2.10 --account ops
 topsag exec web -- 'hostname; uptime'
 topsag exec web -- 'exit 23'
 echo $?                     # 23
+topsag scp ./app.tar.gz web:/tmp/
+topsag scp web:/var/log/app.log ./
+topsag scp -r ./dist web:/opt/app
 topsag logout
 ```
 
@@ -67,9 +70,26 @@ PTY 会影响换行、颜色和缓冲方式，远端通常会合并 stdout/stder
 
 远端正常退出时返回其退出码；SSH 传输失败或没有收到退出状态时返回 255，命令是否完成可能未知；取消返回 130，其他本地错误返回 1。收到失败后请先确认远端执行结果，再决定是否重试有副作用的命令。
 
+### 文件传输（`scp`）
+
+`topsag scp` 采用类似现代 OpenSSH `scp` 的命令行语法，底层通过堡垒机平行的 `SFTP` 入口和 SFTP subsystem 传输文件，不受非 TTY 8 KB 断连限制，支持大文件与目录递归：
+
+```sh
+topsag scp ./local.txt dev-project-ragflow:/tmp/
+topsag scp dev-project-ragflow:~/remote.log ./
+topsag scp -r ./dist dev-project-ragflow:/opt/app
+topsag scp -q -P 2222 --account ops ./pkg.tar.gz web:/tmp/
+```
+
+- 默认选择目标资产的 `SFTP` 授权账号（可用 `--protocol SSH` 在资产未单独配置 `SFTP` 入口时指定 `SSH` 协议入口）。
+- `-r` / `--recursive` 递归复制目录；`-q` / `--quiet` 静默进度输出（进度始终输出到 stderr，不污染 stdout）；`-P` / `--ssh-port` 指定堡垒机端口（默认 `ssh_port` 配置或 `2222`）。
+- 递归上传拒绝符号链接，新建远端目录在发布前应用来源目录的权限。当新目录缺少所有者写权限、允许组或其他用户访问，且缺少受保护的暂存父目录时，上传会提前报错。递归下载拒绝目标树中的符号链接。新下载文件在 Unix 上仅当前用户可读写，在 Windows 上使用私有 ACL。Unix 上新建的本地目录只保留来源目录的所有者权限。文件名在目标文件系统中冲突时，命令报错。
+- 文件和新建的目录树先写入目标所在文件系统的临时位置，成功后再重命名发布。传入已有目录时，递归传输失败前已经发布的项目会保留。下载覆盖会保留本地文件的访问权限，Windows 上原文件还必须属于当前用户。覆盖前会重新核对目标文件。若其他进程同时修改同一文件，请改用独立的目标路径。SFTP v3 无法确保替换后保留远端文件的访问权限，上传遇到已有文件会报错。重试部分完成的递归上传时，请指定尚未发布的文件或子目录。连接中断时，无法清理的远端暂存目录以 `.topsag-` 开头。若连接在发布确认前中断，先检查目标路径再重试。
+- 传输期间同样维持 TopSAG 网页令牌心跳与 SSH 保活，并复用工具独立的 `known_hosts` 主机指纹校验。
+
 ## 配置与凭据
 
-默认读取 `~/.config/topsag-ssh/config.toml`；设置 `XDG_CONFIG_HOME` 时使用其下的 `topsag-ssh/config.toml`。可通过 `TOPSAG_SSH_CONFIG` 或 `--config` 指定文件。
+默认读取 `~/.config/topsag-cli/config.toml`；设置 `XDG_CONFIG_HOME` 时使用其下的 `topsag-cli/config.toml`。可通过 `TOPSAG_CONFIG` 或 `--config` 指定文件。
 
 可以直接从命令行持久化修改连接设置，不需要先登录或连通堡垒机：
 
@@ -90,7 +110,7 @@ topsag login
 
 普通连接命令上的 `--url`、`--legacy-tls` 等参数只影响当前调用；使用 `config set` 持久化。`config show/get` 显示文件中的设置与内置默认值。修改域名或用户名后，凭据按新 URL 和用户名独立查找，不会把原网站的密码复制到新网站。
 
-配置缺失、域名/DNS/网络错误、HTTPS 证书错误或 TLS 握手失败时，CLI 会在错误中列出实际使用的配置文件和对应的修改命令。指定了 `--config` 或 `TOPSAG_SSH_CONFIG` 时，引导命令也会指向该文件。错误处理不会自动修改设置或关闭校验。登录被拒绝时提示检查用户名和密码，额外网页认证仍需在网页完成；SSH 端口连接失败会给出 SSH 端口引导，避免混淆网站 HTTPS 与 SSH。
+配置缺失、域名/DNS/网络错误、HTTPS 证书错误或 TLS 握手失败时，CLI 会在错误中列出实际使用的配置文件和对应的修改命令。指定了 `--config` 或 `TOPSAG_CONFIG` 时，引导命令也会指向该文件。错误处理不会自动修改设置或关闭校验。登录被拒绝时提示检查用户名和密码，额外网页认证仍需在网页完成；SSH 端口连接失败会给出 SSH 端口引导，避免混淆网站 HTTPS 与 SSH。
 
 例如，需要持久化旧站点的 TLS 兼容设置时：
 
@@ -115,7 +135,7 @@ account = "ops"
 
 完整示例见 [share/config.toml.example](share/config.toml.example)。`asset_id` 使用原始 `_id`，`asset_name` 支持语义名称或完整资产名；索引从零开始，`account_index` 指原始授权账号列表中的位置，列表顺序变化会改变索引含义。
 
-`login` 验证成功后才保存配置和凭据，并保留已有资产别名。密码和会话写入操作系统凭据存储：macOS Keychain、Windows Credential Manager、Linux Secret Service（需可用的桌面密钥环和 D-Bus）。macOS 使用系统自带的 `/usr/bin/security`，无需额外安装。
+`login` 验证成功后才保存配置和凭据，并保留已有资产别名。密码和会话写入操作系统凭据存储：macOS Keychain、Windows Credential Manager、Linux Secret Service（需可用的桌面密钥环和 D-Bus）。macOS 使用系统自带的 `/usr/bin/security`，无需额外安装。`logout` 同时删除该堡垒机账号在旧版 `topsag-ssh` 和 `topsag-ssh-v2` 中的本地密码与会话。`scp` 可使用已缓存的会话；需要保存凭据时先执行 `topsag login`。
 
 没有凭据存储服务的服务器可使用 `--no-store`；此模式完全不读取或写入密钥环，密码从 `TOPSAG_PASSWORD` 或终端输入获取。不会退回明文密码文件。
 
@@ -126,7 +146,7 @@ topsag --config ./config.toml assets
 topsag assets --forget-session
 ```
 
-验证码优先使用编入二进制的数字模板本地识别。识别不确定时刷新重试；交互终端中可退回手动输入，提示图片文件位置，输入后删除该临时图片。使用 `--no-captcha-auto` 可直接手动输入。需要额外网页认证的账号会提示对应状态，不跳过额外认证。
+验证码默认使用编入二进制的数字模板本地自动识别。识别不确定或被拒绝时自动刷新重试；仅当自动识别连续失败时，在交互终端中才提示退回手动输入并显示临时图片文件位置，输入后删除该临时图片。需要额外网页认证的账号会提示对应状态，不跳过额外认证。
 
 ### HTTPS 与 SSH 主机指纹
 
@@ -134,13 +154,48 @@ topsag assets --forget-session
 
 某些旧堡垒机仅提供 Go 默认禁用的 RSA 密钥交换套件，表现为 `tls: handshake failure`。确认需要兼容后，可使用 `--legacy-tls` 或配置 `legacy_tls = true`，额外启用 RSA/AES-GCM 套件。此选项仍要求 TLS 1.2 或更新版本，也不会关闭证书校验；RSA 密钥交换不具备前向保密性。该开关与 `--insecure` 分别控制套件兼容和证书校验。
 
-SSH 指纹独立保存在配置文件同目录下的 `known_hosts`，可用 `--known-hosts` 指定路径。首次交互连接会显示指纹并询问是否信任；非交互连接遇到未知指纹时退出。确认服务器身份后可使用 `--accept-new` 接受新主机；已保存的指纹发生变化时仍然拒绝连接。
+SSH 指纹独立保存在配置文件同目录下的 `known_hosts`，可用 `--known-hosts` 指定路径。首次交互连接会显示指纹并询问是否信任；非交互连接遇到未知指纹时退出。确认服务器身份后可使用 `--accept-new` 接受新主机；已保存的指纹发生变化时仍然拒绝连接。使用默认配置目录升级时，新版对尚未保存的主机继续核对旧版 `topsag-ssh/known_hosts` 中的指纹。设置了旧版 `TOPSAG_SSH_CONFIG` 的调用会继续核对该旧配置旁的指纹。迁移其他自定义配置目录时，可通过 `--known-hosts` 指向原文件。
 
 ```sh
 topsag ssh web --accept-new
 topsag exec web --timeout 15s -- 'uptime'
 topsag ssh web --ssh-port 2222
 ```
+
+## 诊断日志
+
+内置基于 Go 标准库 `log/slog` 的结构化诊断日志，用于排查 HTTPS/TLS、登录与验证码、凭据缓存、资产匹配、SSO 换票以及 SSH 握手与心跳问题。
+
+默认行为为 **`warn` 级别静默落盘**（不输出到 `stderr`），按天分文件（`topsag-YYYY-MM-DD.log`，Unix 权限 `0600`，Windows 使用私有 ACL）并自动清理超过 7 天的过期日志；采用延迟建文件策略，正常成功执行不会产生空日志文件。若现有日志文件允许其他账户访问，日志写入会提示权限错误。
+
+默认日志目录遵循各平台规范：
+
+- macOS：`~/Library/Logs/topsag-cli/`
+- Linux / Unix：`$XDG_STATE_HOME/topsag-cli/`（未设置时回退 `~/.local/state/topsag-cli/`）
+- Windows：`%LOCALAPPDATA%\topsag-cli\logs\`
+
+配置优先级为 **CLI 参数 > 环境变量 > `config.toml`**：
+
+- CLI 参数：`--log-level`（`debug`/`info`/`warn`/`error`/`off`）、`--log-format`（`text`/`json`）、`--log-file`（显式指定单次日志文件）、`--log-stderr`（同步输出到 `stderr`）
+- 环境变量：`TOPSAG_LOG_LEVEL`、`TOPSAG_LOG_FORMAT`、`TOPSAG_LOG_DIR`、`TOPSAG_LOG_FILE`、`TOPSAG_LOG_MAX_DAYS`、`TOPSAG_LOG_STDERR`
+- 持久化配置：`topsag config set log_level|log_format|log_dir|log_max_days <值>`（`log_max_days` 范围为 `0–365`，`0` 表示禁用自动清理；`log_dir` 设为空串恢复系统默认目录）
+
+交互式 `topsag ssh` 进入原始终端模式（raw TTY）时会自动暂停向 `stderr` 输出日志（同时继续完整写入日志文件），防止心跳日志破坏终端画面。
+
+常用排障与日志查看命令：
+
+```sh
+topsag logs path                         # 输出今日日志文件路径（加 --dir 输出目录）
+topsag logs show -n 100                  # 查看最近 100 行日志（支持 --all、--date YYYY-MM-DD）
+topsag logs tail                         # 实时追踪今日日志（Ctrl-C 退出；--no-follow 仅输出末尾行）
+topsag logs clear                        # 清理受管的按天日志文件（支持 --before-days N）
+topsag --log-level debug --log-stderr assets
+topsag --log-level debug --log-format json --log-file ./debug.log exec web -- 'uptime'
+```
+
+传输或服务端返回的错误正文只显示在命令错误输出中，持久化日志和日志镜像仅保留固定的错误类别。
+
+**安全与脱敏保证**：日志永不记录用户密码、Session Token、验证码图片或文本、SSO 临时凭据、HTTP 原始响应体以及 `topsag exec` 远端命令原文（仅记录目标资产、账号、PTY 模式、命令字节数与退出码）。
 
 ## 开发与发布
 

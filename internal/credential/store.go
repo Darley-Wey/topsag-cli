@@ -5,15 +5,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/topsag"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/topsag"
 	"github.com/zalando/go-keyring"
 )
 
-// v2 has its own entries: go-keyring's encoding must not corrupt v1's raw values.
-const PasswordService = "topsag-ssh-v2-password"
-const SessionService = "topsag-ssh-v2-session"
+const PasswordService = "topsag-cli-password"
+const SessionService = "topsag-cli-session"
 
 type Store interface {
 	Get(service, account string) (string, error)
@@ -24,22 +24,33 @@ type Store interface {
 type System struct{}
 
 func (System) Get(service, account string) (string, error) {
-	value, err := keyring.Get(service, account)
-	if errors.Is(err, keyring.ErrNotFound) {
-		return keyring.Get(strings.Replace(service, "-v2-", "-", 1), account)
-	}
-	return value, err
+	return keyring.Get(service, account)
 }
-func (System) Set(service, account, value string) error { return keyring.Set(service, account, value) }
+func (System) Set(service, account, value string) error {
+	return keyring.Set(service, account, value)
+}
 func (System) Delete(service, account string) error {
+	if err := keyring.Delete(service, account); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+// ClearLogin removes current and legacy keys for the same bastion account.
+func ClearLogin(store Store, account string) error {
 	var failures []error
-	for _, name := range []string{service, strings.Replace(service, "-v2-", "-", 1)} {
-		if err := keyring.Delete(name, account); err != nil && !errors.Is(err, keyring.ErrNotFound) {
-			failures = append(failures, err)
+	for _, service := range []string{
+		SessionService, PasswordService,
+		"topsag-ssh-v2-session", "topsag-ssh-v2-password",
+		"topsag-ssh-session", "topsag-ssh-password",
+	} {
+		if err := store.Delete(service, account); err != nil && !NotFound(err) {
+			failures = append(failures, fmt.Errorf("could not delete %s from the credential store", service))
 		}
 	}
 	return errors.Join(failures...)
 }
+
 func NotFound(err error) bool { return errors.Is(err, keyring.ErrNotFound) }
 func Account(baseURL, username string) string {
 	return strings.TrimRight(baseURL, "/") + "|" + username

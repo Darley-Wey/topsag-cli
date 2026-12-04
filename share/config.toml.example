@@ -5,6 +5,11 @@ insecure = false
 legacy_tls = false
 language = "zh-cn"
 ssh_port = 2222
+# Diagnostic logging (defaults: warn, text, OS log dir, keep 7 days; 0 disables cleanup).
+log_level = "warn"
+log_format = "text"
+# log_dir = ""
+log_max_days = 7
 
 [[hosts]]
 name = "web"

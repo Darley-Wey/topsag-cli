@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Darley-Wey/topsag-cli/v2/internal/logging"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -23,25 +24,54 @@ type Host struct {
 }
 
 type Config struct {
-	BaseURL   string `toml:"base_url"`
-	Username  string `toml:"username"`
-	Insecure  bool   `toml:"insecure"`
-	LegacyTLS bool   `toml:"legacy_tls,omitempty"`
-	Language  string `toml:"language"`
-	SSHPort   int    `toml:"ssh_port,omitempty"`
-	Hosts     []Host `toml:"hosts,omitempty"`
+	BaseURL    string `toml:"base_url"`
+	Username   string `toml:"username"`
+	Insecure   bool   `toml:"insecure"`
+	LegacyTLS  bool   `toml:"legacy_tls,omitempty"`
+	Language   string `toml:"language"`
+	SSHPort    int    `toml:"ssh_port,omitempty"`
+	LogLevel   string `toml:"log_level,omitempty"`
+	LogFormat  string `toml:"log_format,omitempty"`
+	LogDir     string `toml:"log_dir,omitempty"`
+	LogMaxDays int    `toml:"log_max_days"`
+	Hosts      []Host `toml:"hosts,omitempty"`
 }
 
 func DefaultPath() string {
-	if path := os.Getenv("TOPSAG_SSH_CONFIG"); path != "" {
+	if path := os.Getenv("TOPSAG_CONFIG"); path != "" {
 		return ExpandPath(path)
 	}
+	return filepath.Join(defaultConfigDir(), "topsag-cli", "config.toml")
+}
+
+// KnownHostsPaths returns the trust file beside the config and, for the
+// standard config location, the previous release's trust file.
+func KnownHostsPaths(configPath, explicitPath string) (primary, legacy string) {
+	if explicitPath != "" {
+		return ExpandPath(explicitPath), ""
+	}
+	base := defaultConfigDir()
+	dir := filepath.Dir(ExpandPath(configPath))
+	primary = filepath.Join(dir, "known_hosts")
+	if previous := os.Getenv("TOPSAG_SSH_CONFIG"); previous != "" {
+		if oldPath := filepath.Join(filepath.Dir(ExpandPath(previous)), "known_hosts"); oldPath != primary {
+			return primary, oldPath
+		}
+	}
+	if dir != filepath.Join(base, "topsag-cli") {
+		return primary, ""
+	}
+	legacy = filepath.Join(base, "topsag-ssh", "known_hosts")
+	return primary, legacy
+}
+
+func defaultConfigDir() string {
 	dir := os.Getenv("XDG_CONFIG_HOME")
 	if dir == "" {
 		home, _ := os.UserHomeDir()
 		dir = filepath.Join(home, ".config")
 	}
-	return filepath.Join(dir, "topsag-ssh", "config.toml")
+	return dir
 }
 
 func ExpandPath(path string) string {
@@ -58,20 +88,81 @@ func ExpandPath(path string) string {
 // Load allows a missing file so login and explicit connection flags work on first use.
 func Load(path string) (Config, error) {
 	c := Defaults()
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return c, nil
-	}
-	if err != nil {
+	var err error
+	if err = readConfig(path, &c); err != nil {
 		return c, err
 	}
-	if err = toml.Unmarshal(b, &c); err != nil {
-		return c, fmt.Errorf("read config: %w", err)
+	if err = validateHosts(c); err != nil {
+		return c, err
 	}
-	return c, validateHosts(c)
+	if err = validateLogSettings(&c); err != nil {
+		return c, err
+	}
+	return c, nil
 }
 
-func Defaults() Config { return Config{Language: "zh-cn", SSHPort: 2222} }
+// LoadAccount ignores settings unrelated to identifying a keyring account.
+func LoadAccount(path string) (string, string, error) {
+	var account struct {
+		BaseURL  string `toml:"base_url"`
+		Username string `toml:"username"`
+	}
+	err := readConfig(path, &account)
+	return account.BaseURL, account.Username, err
+}
+
+func readConfig(path string, dst any) error {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := toml.Unmarshal(b, dst); err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
+	return nil
+}
+
+func Defaults() Config {
+	return Config{
+		Language:   "zh-cn",
+		SSHPort:    2222,
+		LogLevel:   logging.DefaultLevel,
+		LogFormat:  logging.DefaultFormat,
+		LogMaxDays: logging.DefaultMaxDays,
+	}
+}
+
+func validateLogSettings(c *Config) error {
+	if strings.TrimSpace(c.LogLevel) == "" {
+		c.LogLevel = logging.DefaultLevel
+	} else {
+		norm, err := logging.NormalizeLevel(c.LogLevel)
+		if err != nil {
+			return err
+		}
+		c.LogLevel = norm
+	}
+	if strings.TrimSpace(c.LogFormat) == "" {
+		c.LogFormat = logging.DefaultFormat
+	} else {
+		norm, err := logging.NormalizeFormat(c.LogFormat)
+		if err != nil {
+			return err
+		}
+		c.LogFormat = norm
+	}
+	if strings.ContainsAny(c.LogDir, "\r\n\t\x00") {
+		return errors.New("log_dir must not contain control characters")
+	}
+	c.LogDir = strings.TrimSpace(c.LogDir)
+	if c.LogMaxDays < 0 || c.LogMaxDays > logging.MaxDaysLimit {
+		return fmt.Errorf("log_max_days must be between 0 and %d", logging.MaxDaysLimit)
+	}
+	return nil
+}
 
 func validateHosts(c Config) error {
 	seen := map[string]bool{}

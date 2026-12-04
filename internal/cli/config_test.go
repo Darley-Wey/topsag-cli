@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/config"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/config"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -23,7 +23,7 @@ func runCLI(args ...string) (string, string, error) {
 }
 
 func TestConfigCommandsPersistAcrossInvocations(t *testing.T) {
-	t.Setenv("TOPSAG_SSH_CONFIG", "")
+	t.Setenv("TOPSAG_CONFIG", "")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("TOPSAG_PASSWORD", "")
 	for _, pair := range [][2]string{{"domain", "bastion.example"}, {"username", "alice"}, {"legacy_tls", "true"}, {"insecure", "false"}, {"ssh_port", "2200"}, {"language", "en-us"}} {
@@ -58,7 +58,7 @@ func TestExplicitConfigOverridesEnvironmentForWritesAndGuidance(t *testing.T) {
 	t.Setenv("TOPSAG_USERNAME", "")
 	dir := t.TempDir()
 	envPath, explicitPath := filepath.Join(dir, "env.toml"), filepath.Join(dir, "folder with spaces", "custom.toml")
-	t.Setenv("TOPSAG_SSH_CONFIG", envPath)
+	t.Setenv("TOPSAG_CONFIG", envPath)
 	if _, _, err := runCLI("--config", explicitPath, "config", "set", "url", "bastion.example"); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestExplicitConfigOverridesEnvironmentForWritesAndGuidance(t *testing.T) {
 }
 
 func TestMissingDefaultConfigurationHasActionableGuidance(t *testing.T) {
-	t.Setenv("TOPSAG_SSH_CONFIG", "")
+	t.Setenv("TOPSAG_CONFIG", "")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	_, _, err := runCLI("assets")
 	if err == nil || !strings.Contains(err.Error(), config.DefaultPath()) || !strings.Contains(err.Error(), "config set base_url https://bastion.example.com") {

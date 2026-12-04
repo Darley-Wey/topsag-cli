@@ -82,3 +82,43 @@ func TestSemanticNameAndIPCollisionsRequireExplicitChoice(t *testing.T) {
 		t.Fatalf("raw ID did not take precedence: %v", err)
 	}
 }
+
+func TestSelectSFTPProtocolAndMetadataFallback(t *testing.T) {
+	// Asset with explicit SFTP account and explicit SFTP protocol metadata.
+	a := Asset{
+		ID:   "a1",
+		Name: "192e0e2e10-web",
+		IP:   "192.0.2.10",
+		Accounts: []Account{
+			{ID: "acc-ssh", Name: "ops", Protocol: "SSH"},
+			{ID: "acc-sftp", Name: "ops", Protocol: "SFTP"},
+		},
+		Protocols: []Protocol{
+			{Name: "SSH", Port: "22"},
+			{Name: "SFTP", Port: "222"},
+		},
+	}
+	target, err := Select([]Asset{a}, Selector{Target: "web", Protocol: "SFTP"})
+	if err != nil || target.Account.ID != "acc-sftp" || target.Protocol.Port != "222" {
+		t.Fatalf("explicit SFTP select failed: %+v %v", target, err)
+	}
+
+	// Asset with SFTP account but only SSH entry in asset.Protocols falls back to SSH port.
+	b := Asset{
+		ID:        "a2",
+		Name:      "192e0e2e11-app",
+		IP:        "192.0.2.11",
+		Accounts:  []Account{{ID: "acc-sftp", Name: "ops", Protocol: "SFTP"}},
+		Protocols: []Protocol{{Name: "SSH", Port: "22"}},
+	}
+	target, err = Select([]Asset{b}, Selector{Target: "app", Protocol: "SFTP"})
+	if err != nil || target.Account.Protocol != "SFTP" || target.Protocol.Port != "22" {
+		t.Fatalf("fallback SFTP select failed: %+v %v", target, err)
+	}
+
+	// Asset without SFTP account rejects SFTP selection cleanly.
+	onlySSH := labeledAsset("a3", "192e0e2e12-sshonly", "192.0.2.12")
+	if _, err := Select([]Asset{onlySSH}, Selector{Target: "sshonly", Protocol: "SFTP"}); err == nil || !strings.Contains(err.Error(), "SFTP") {
+		t.Fatalf("expected missing SFTP account error, got %v", err)
+	}
+}

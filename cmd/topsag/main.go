@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/Darley-Wey/topsag-ssh/v2/internal/cli"
+	"github.com/Darley-Wey/topsag-cli/v2/internal/cli"
 )
 
 var version = "dev"
