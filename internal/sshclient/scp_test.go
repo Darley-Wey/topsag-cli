@@ -256,6 +256,9 @@ func TestCopySingleFileLargeBinaryAndDirectoryRoundTrip(t *testing.T) {
 	}
 
 	// A successful transfer publishes over an existing regular file.
+	if err := os.Chmod(filepath.Join(remoteRoot, "blob.bin"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(srcFile, []byte("replacement"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -265,6 +268,15 @@ func TestCopySingleFileLargeBinaryAndDirectoryRoundTrip(t *testing.T) {
 	}
 	if _, err := Copy(context.Background(), conn, options); err != nil {
 		t.Fatalf("replace uploaded file: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(remoteRoot, "blob.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0600 {
+			t.Fatalf("existing remote file mode = %o, want 600", info.Mode().Perm())
+		}
 	}
 	options.Direction, options.LocalPath = CopyDownload, filepath.Join(dlDir, "blob.bin")
 	if _, err := Copy(context.Background(), conn, options); err != nil {
@@ -313,6 +325,9 @@ func TestRecursiveCopyRejectsLocalSymlinks(t *testing.T) {
 	}
 	if _, err := Copy(context.Background(), conn, options); err == nil || !strings.Contains(err.Error(), "linked") {
 		t.Fatalf("recursive upload symlink error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(remote, "upload")); !os.IsNotExist(err) {
+		t.Fatalf("failed transfer left a published directory: %v", err)
 	}
 	if err := os.MkdirAll(filepath.Join(remote, "download", "linked"), 0700); err != nil {
 		t.Fatal(err)

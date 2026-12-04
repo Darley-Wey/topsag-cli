@@ -61,7 +61,10 @@ func (a *app) log() *slog.Logger {
 func (a *app) wrapRunE(fn func(cmd *cobra.Command, args []string) error) func(cmd *cobra.Command, args []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		if err := a.initLogging(cmd); err != nil {
-			return err
+			if cmd.Name() != "logout" {
+				return err
+			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: diagnostics unavailable (%v); continuing with logout.\n", err)
 		}
 		defer a.closeLogging()
 		a.log().Info("command start", "cmd", cmd.CommandPath(), "version", a.version, "config", a.configPath())
@@ -547,11 +550,11 @@ func (a *app) connect(cmd *cobra.Command, args []string, kind, account string, p
 		Stdin: cmd.InOrStdin(), Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr(),
 		Logger: a.log().With("component", "ssh"),
 		OnRawTTY: func(entering bool) {
-			if a.logHandle == nil || !a.logHandle.StderrEnabled() {
+			if a.logHandle == nil {
 				return
 			}
 			if entering {
-				if path := a.logHandle.FilePath(); path != "" {
+				if path := a.logHandle.FilePath(); a.logHandle.StderrEnabled() && path != "" {
 					fmt.Fprintf(cmd.ErrOrStderr(), "Debug logs paused on stderr during interactive SSH; writing to %s\n", path)
 				}
 				a.logHandle.PauseStderr(true)

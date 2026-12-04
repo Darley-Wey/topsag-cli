@@ -45,14 +45,17 @@ type Options struct {
 
 // Handle manages a configured slog.Logger and its underlying file sink.
 type Handle struct {
-	logger        *slog.Logger
-	writer        *dailyFileWriter
-	stderrPaused  *atomic.Bool
-	dir           string
-	explicitFile  string
-	stderrEnabled bool
-	enabled       bool
-	now           func() time.Time
+	logger           *slog.Logger
+	writer           *dailyFileWriter
+	stderrPaused     *atomic.Bool
+	dir              string
+	explicitFile     string
+	stderrEnabled    bool
+	enabled          bool
+	now              func() time.Time
+	fileErrorMu      sync.Mutex
+	pendingFileError error
+	onFileError      func(error)
 }
 
 // Discard returns a no-op logger safe to use when logging is disabled or uninitialized.
@@ -199,6 +202,7 @@ func Setup(opts Options) (*Handle, error) {
 		stderrEnabled: opts.Stderr && enabled,
 		enabled:       enabled,
 		now:           nowFn,
+		onFileError:   opts.OnFileError,
 	}
 	if !enabled {
 		h.logger = Discard()
@@ -210,12 +214,14 @@ func Setup(opts Options) (*Handle, error) {
 		explicitFile: opts.File,
 		maxDays:      opts.MaxDays,
 		now:          nowFn,
-		onError:      opts.OnFileError,
+		onError:      h.reportFileError,
 	}
 	// Explicit --log-file fails fast so invalid paths are immediately visible to the user.
 	if opts.File != "" {
-		if err := writer.openExplicit(); err != nil {
+		if f, err := openLogFile(opts.File); err != nil {
 			return nil, fmt.Errorf("open log file %q: %w", opts.File, err)
+		} else if err := f.Close(); err != nil {
+			return nil, err
 		}
 	}
 	h.writer = writer
@@ -289,7 +295,32 @@ func (h *Handle) PauseStderr(paused bool) {
 	if h == nil || h.stderrPaused == nil {
 		return
 	}
+	h.fileErrorMu.Lock()
 	h.stderrPaused.Store(paused)
+	var pending error
+	if !paused {
+		pending, h.pendingFileError = h.pendingFileError, nil
+	}
+	h.fileErrorMu.Unlock()
+	if pending != nil && h.onFileError != nil {
+		h.onFileError(pending)
+	}
+}
+
+func (h *Handle) reportFileError(err error) {
+	if h.onFileError == nil {
+		return
+	}
+	h.fileErrorMu.Lock()
+	if h.stderrPaused.Load() {
+		if h.pendingFileError == nil {
+			h.pendingFileError = err
+		}
+		h.fileErrorMu.Unlock()
+		return
+	}
+	h.fileErrorMu.Unlock()
+	h.onFileError(err)
 }
 
 // StderrPaused reports whether stderr log mirroring is currently paused.
@@ -349,103 +380,73 @@ type dailyFileWriter struct {
 	now          func() time.Time
 	onError      func(error)
 
-	file    *os.File
 	cleaned bool
 	failed  bool
 	closed  bool
 }
 
-func (w *dailyFileWriter) openExplicit() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if err := os.MkdirAll(filepath.Dir(w.explicitFile), 0700); err != nil {
-		return err
+// Recreate the log directory if it was removed while a command was running.
+func openLogFile(path string) (*os.File, error) {
+	const flags = os.O_CREATE | os.O_APPEND | os.O_WRONLY
+	f, err := os.OpenFile(path, flags, 0600)
+	if !errors.Is(err, os.ErrNotExist) {
+		return f, err
 	}
-	f, err := os.OpenFile(w.explicitFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
 	}
-	w.file = f
-	return nil
+	return os.OpenFile(path, flags, 0600)
 }
 
 func (w *dailyFileWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	if w.closed || w.failed {
+	if w.closed {
 		return len(p), nil
 	}
 
-	if w.explicitFile != "" {
-		if w.file == nil {
-			if err := os.MkdirAll(filepath.Dir(w.explicitFile), 0700); err != nil {
-				w.failLocked(err)
-				return len(p), nil
-			}
-			f, err := os.OpenFile(w.explicitFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-			if err != nil {
-				w.failLocked(err)
-				return len(p), nil
-			}
-			w.file = f
-		}
-		if _, err := w.file.Write(p); err != nil {
-			w.failLocked(err)
-		}
+	path := w.explicitFile
+	var now time.Time
+	if path == "" {
+		now = w.now()
+		path = DailyFilePath(w.dir, now)
+	}
+	// Resolve the path on every write so clear and external rotation both
+	// redirect the next record written by a running process.
+	f, err := openLogFile(path)
+	if err != nil {
+		w.reportLocked(err)
 		return len(p), nil
 	}
-
-	now := w.now()
-	if !w.cleaned {
-		if err := os.MkdirAll(w.dir, 0700); err != nil {
-			w.failLocked(err)
-			return len(p), nil
-		}
+	if w.explicitFile == "" && !w.cleaned {
 		w.cleaned = true
 		if w.maxDays > 0 {
 			_, _ = ClearDailyFiles(w.dir, w.maxDays, now)
 		}
 	}
-
-	// Open the daily path for every record so clearing or replacing the log
-	// redirects the next write, even while a command is still running.
-	f, err := os.OpenFile(DailyFilePath(w.dir, now), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		w.failLocked(err)
-		return len(p), nil
-	}
 	_, writeErr := f.Write(p)
 	closeErr := f.Close()
 	if err := errors.Join(writeErr, closeErr); err != nil {
-		w.failLocked(err)
+		w.reportLocked(err)
+	} else {
+		w.failed = false
 	}
 	return len(p), nil
 }
 
-func (w *dailyFileWriter) failLocked(err error) {
-	if w.file != nil {
-		_ = w.file.Close()
-		w.file = nil
+func (w *dailyFileWriter) reportLocked(err error) {
+	if !w.failed && w.onError != nil {
+		w.onError(err)
 	}
-	if !w.failed {
-		w.failed = true
-		if w.onError != nil {
-			w.onError(err)
-		}
-	}
+	w.failed = true
 }
 
 func (w *dailyFileWriter) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.closed = true
-	if w.file == nil {
-		return nil
-	}
-	err := w.file.Close()
-	w.file = nil
-	return err
+	return nil
 }
 
 type multiHandler struct {

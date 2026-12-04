@@ -53,6 +53,11 @@ func KnownHostsPaths(configPath, explicitPath string) (primary, legacy string) {
 	base := defaultConfigDir()
 	dir := filepath.Dir(ExpandPath(configPath))
 	primary = filepath.Join(dir, "known_hosts")
+	if previous := os.Getenv("TOPSAG_SSH_CONFIG"); previous != "" {
+		if oldPath := filepath.Join(filepath.Dir(ExpandPath(previous)), "known_hosts"); oldPath != primary {
+			return primary, oldPath
+		}
+	}
 	if dir != filepath.Join(base, "topsag-cli") {
 		return primary, ""
 	}

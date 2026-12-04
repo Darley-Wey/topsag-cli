@@ -464,3 +464,39 @@ func TestFollowReadsReplacementFromStart(t *testing.T) {
 		t.Fatalf("follow output = %q, want %q", out.String(), want)
 	}
 }
+
+func TestExplicitWriterFollowsReplacementAndRecovers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "explicit.log")
+	var reported []error
+	h, err := Setup(Options{File: path, OnFileError: func(err error) {
+		reported = append(reported, err)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	h.Logger().Warn("before rotation")
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h.PauseStderr(true)
+	h.Logger().Warn("unsaved in raw mode")
+	if len(reported) != 0 {
+		t.Fatal("warning was printed during raw mode")
+	}
+	h.PauseStderr(false)
+	if len(reported) != 1 {
+		t.Fatalf("warnings after raw mode: %v", reported)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	h.Logger().Warn("after rotation")
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), "after rotation") || strings.Contains(string(data), "before rotation") {
+		t.Fatalf("rotated log = %q, %v", data, err)
+	}
+}
