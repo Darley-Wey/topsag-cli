@@ -173,7 +173,10 @@ func resolveRemotePath(sc *sftp.Client, raw string) (resolved string, expectDir 
 
 func copyUpload(ctx context.Context, sc *sftp.Client, o CopyOptions, logger *slog.Logger) (CopyResult, error) {
 	var res CopyResult
-	localClean := filepath.Clean(o.LocalPath)
+	localClean, err := filepath.Abs(o.LocalPath)
+	if err != nil {
+		return res, err
+	}
 	info, err := os.Lstat(localClean)
 	if err != nil {
 		return res, err
@@ -196,14 +199,23 @@ func copyUpload(ctx context.Context, sc *sftp.Client, o CopyOptions, logger *slo
 		if !o.Recursive {
 			return res, fmt.Errorf("%s is a directory; use -r to copy directories", o.LocalPath)
 		}
+		if !expectDir {
+			if remoteInfo, statErr := sc.Stat(remoteResolved); statErr == nil {
+				if !remoteInfo.IsDir() {
+					return res, fmt.Errorf("remote destination %s is not a directory", o.RemotePath)
+				}
+				expectDir = true
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				return res, statErr
+			}
+		}
 		remoteRoot := remoteResolved
 		if expectDir {
-			remoteRoot = path.Join(remoteResolved, filepath.Base(localClean))
-		} else if remoteInfo, statErr := sc.Stat(remoteResolved); statErr == nil {
-			if !remoteInfo.IsDir() {
-				return res, fmt.Errorf("remote destination %s is not a directory", o.RemotePath)
+			name := filepath.Base(localClean)
+			if name == "." || name == ".." || !filepath.IsLocal(name) {
+				return res, fmt.Errorf("cannot infer a remote directory name for %s", o.LocalPath)
 			}
-			remoteRoot = path.Join(remoteResolved, filepath.Base(localClean))
+			remoteRoot = path.Join(remoteResolved, name)
 		}
 
 		root, err := os.OpenRoot(localClean)
@@ -218,6 +230,14 @@ func copyUpload(ctx context.Context, sc *sftp.Client, o CopyOptions, logger *slo
 		if !os.SameFile(info, opened) {
 			return res, fmt.Errorf("upload source changed: %s", localClean)
 		}
+		if err := sc.MkdirAll(path.Dir(remoteRoot)); err != nil {
+			return res, fmt.Errorf("create remote parent directory: %w", err)
+		}
+		type directoryMode struct {
+			path string
+			mode os.FileMode
+		}
+		var createdDirs []directoryMode
 		err = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
@@ -227,8 +247,16 @@ func copyUpload(ctx context.Context, sc *sftp.Client, o CopyOptions, logger *slo
 			}
 			remoteDst := path.Join(remoteRoot, rel)
 			if d.IsDir() {
-				if err := sc.MkdirAll(remoteDst); err != nil {
-					return fmt.Errorf("create remote directory %s: %w", remoteDst, err)
+				info, err := d.Info()
+				if err != nil {
+					return err
+				}
+				created, err := createRemoteUploadDir(sc, remoteDst)
+				if err != nil {
+					return err
+				}
+				if created {
+					createdDirs = append(createdDirs, directoryMode{path: remoteDst, mode: info.Mode().Perm()})
 				}
 				return nil
 			}
@@ -251,7 +279,16 @@ func copyUpload(ctx context.Context, sc *sftp.Client, o CopyOptions, logger *slo
 			res.Bytes += n
 			return nil
 		})
-		return res, err
+		if err != nil {
+			return res, err
+		}
+		for i := len(createdDirs) - 1; i >= 0; i-- {
+			dir := createdDirs[i]
+			if err := sc.Chmod(dir.path, dir.mode); err != nil {
+				return res, fmt.Errorf("set remote directory permissions for %s: %w", dir.path, err)
+			}
+		}
+		return res, nil
 	}
 
 	if !info.Mode().IsRegular() {
@@ -271,6 +308,32 @@ func copyUpload(ctx context.Context, sc *sftp.Client, o CopyOptions, logger *slo
 	res.Files = 1
 	res.Bytes = n
 	return res, nil
+}
+
+// A new directory must be private before any files are written into it.
+func createRemoteUploadDir(sc *sftp.Client, name string) (bool, error) {
+	info, err := sc.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		if mkdirErr := sc.Mkdir(name); mkdirErr == nil {
+			if err := sc.Chmod(name, 0700); err != nil {
+				_ = sc.RemoveDirectory(name)
+				return false, fmt.Errorf("protect new remote directory %s: %w", name, err)
+			}
+			return true, nil
+		} else {
+			info, err = sc.Lstat(name)
+			if err != nil {
+				return false, fmt.Errorf("create remote directory %s: %w", name, mkdirErr)
+			}
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("remote destination %s is not a directory", name)
+	}
+	return false, nil
 }
 
 func uploadFile(ctx context.Context, sc *sftp.Client, root *os.Root, localPath, remotePath string, info os.FileInfo, o CopyOptions, logger *slog.Logger) (int64, error) {

@@ -166,7 +166,7 @@ func TestCopySingleFileLargeBinaryAndDirectoryRoundTrip(t *testing.T) {
 
 	// 3. Directory upload without -r must fail; with -r succeeds recursively.
 	srcDir := filepath.Join(localRoot, "project")
-	if err := os.MkdirAll(filepath.Join(srcDir, "sub"), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Join(srcDir, "sub"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(filepath.Join(srcDir, "a.txt"), []byte("hello"), 0644)
@@ -196,6 +196,18 @@ func TestCopySingleFileLargeBinaryAndDirectoryRoundTrip(t *testing.T) {
 	})
 	if err != nil || res.Files != 2 || res.Bytes != 10 {
 		t.Fatalf("recursive upload failed: res=%+v err=%v", res, err)
+	}
+
+	if runtime.GOOS != "windows" {
+		for _, name := range []string{"project", filepath.Join("project", "sub")} {
+			info, err := os.Stat(filepath.Join(remoteRoot, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != 0700 {
+				t.Errorf("uploaded directory %s: mode = %o, want 700", name, got)
+			}
+		}
 	}
 
 	// 4. Directory download without -r must fail; with -r succeeds recursively.
