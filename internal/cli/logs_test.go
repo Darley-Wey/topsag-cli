@@ -24,7 +24,12 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic(err)
 	}
-	_ = os.Setenv("TOPSAG_LOG_DIR", dir)
+	// Isolate platform defaults as well, for tests that clear TOPSAG_LOG_DIR.
+	for _, key := range []string{"TOPSAG_LOG_DIR", "XDG_STATE_HOME", "LOCALAPPDATA", "HOME", "USERPROFILE"} {
+		if err := os.Setenv(key, dir); err != nil {
+			panic(err)
+		}
+	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
@@ -317,6 +322,48 @@ func TestLogsSubcommandsPathShowTailClear(t *testing.T) {
 	}
 	if _, err := os.Stat(unrelated); err != nil {
 		t.Fatal("unrelated file was deleted by logs clear")
+	}
+}
+
+func TestLogsRefuseInvalidConfig(t *testing.T) {
+	clearLogEnv(t)
+	fallbackDir := t.TempDir()
+	t.Setenv("TOPSAG_LOG_DIR", fallbackDir)
+	fallback := logging.DailyFilePath(fallbackDir, time.Now())
+	if err := os.WriteFile(fallback, []byte("keep this log\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	cfg := config.Defaults()
+	cfg.LogDir = t.TempDir()
+	cfg.Hosts = []config.Host{{Name: "duplicate"}, {Name: "duplicate"}}
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"show", "clear"} {
+		out, _, err := runCLI("--config", cfgPath, "logs", sub)
+		if err == nil || !strings.Contains(err.Error(), "duplicate host alias") || out != "" {
+			t.Fatalf("logs %s: out=%q err=%v", sub, out, err)
+		}
+	}
+	if _, err := os.Stat(fallback); err != nil {
+		t.Fatalf("fallback log was not preserved: %v", err)
+	}
+}
+
+func TestLogsShowAllReportsSizeLimit(t *testing.T) {
+	clearLogEnv(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "large.log")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, (16<<20)+1); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := runCLI("--config", filepath.Join(dir, "config.toml"), "--log-file", path, "logs", "show", "--all")
+	if err == nil || !strings.Contains(err.Error(), "16 MiB") || !strings.Contains(err.Error(), "read the complete log") || out != "" {
+		t.Fatalf("logs show --all: output length=%d err=%v", len(out), err)
 	}
 }
 

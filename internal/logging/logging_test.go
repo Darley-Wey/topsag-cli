@@ -370,6 +370,41 @@ func TestFilesHelpersReadFollowClear(t *testing.T) {
 	}
 }
 
+func TestFollowDailyFileSwitchesAfterMidnight(t *testing.T) {
+	dir := t.TempDir()
+	before := time.Date(2026, 12, 3, 23, 59, 59, 0, time.UTC)
+	after := before.Add(time.Second)
+	for day, content := range map[time.Time]string{
+		before: "skip old line\nlast line before midnight\n",
+		after:  "first line after midnight\nsecond line after midnight\n",
+	} {
+		if err := os.WriteFile(DailyFilePath(dir, day), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	tick := 0
+	now := func() time.Time {
+		tick++
+		if tick == 1 {
+			return before
+		}
+		if tick == 3 {
+			cancel()
+		}
+		return after
+	}
+	var out bytes.Buffer
+	if err := FollowDailyFile(ctx, dir, now, 1, &out, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if want := "last line before midnight\nfirst line after midnight\nsecond line after midnight\n"; out.String() != want {
+		t.Fatalf("follow output = %q, want %q", out.String(), want)
+	}
+}
+
 type lockedWriter struct {
 	mu *sync.Mutex
 	w  *bytes.Buffer

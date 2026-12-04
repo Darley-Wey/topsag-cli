@@ -121,10 +121,14 @@ func parseSCPArgs(src, dst string) (scpTransferSpec, error) {
 			remotePath: dstRemotePath,
 		}, nil
 	default:
+		localPath := config.ExpandPath(dst)
+		if os.IsPathSeparator(dst[len(dst)-1]) && !os.IsPathSeparator(localPath[len(localPath)-1]) {
+			localPath += string(os.PathSeparator)
+		}
 		return scpTransferSpec{
 			direction:  sshclient.CopyDownload,
 			target:     srcTarget,
-			localPath:  config.ExpandPath(dst),
+			localPath:  localPath,
 			remotePath: srcRemotePath,
 		}, nil
 	}

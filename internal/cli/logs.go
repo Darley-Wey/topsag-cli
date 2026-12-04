@@ -14,10 +14,14 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func (a *app) resolveLogOptions(cmd *cobra.Command) (logging.Options, error) {
-	cfg := config.Defaults()
-	if loaded, err := config.Load(a.configPath()); err == nil {
-		cfg = loaded
+func (a *app) resolveLogOptions(cmd *cobra.Command, requireValidConfig bool) (logging.Options, error) {
+	cfgPath := a.configPath()
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		if requireValidConfig {
+			return logging.Options{}, fmt.Errorf("load configuration %q: %w", cfgPath, err)
+		}
+		cfg = config.Defaults()
 	}
 
 	level := cfg.LogLevel
@@ -113,7 +117,7 @@ func (a *app) resolveLogOptions(cmd *cobra.Command) (logging.Options, error) {
 }
 
 func (a *app) initLogging(cmd *cobra.Command) error {
-	opts, err := a.resolveLogOptions(cmd)
+	opts, err := a.resolveLogOptions(cmd, false)
 	if err != nil {
 		return err
 	}
@@ -148,7 +152,7 @@ func (a *app) logsCommand() *cobra.Command {
 		if showLines < 0 {
 			return errors.New("--lines must be non-negative")
 		}
-		opts, err := a.resolveLogOptions(cmd)
+		opts, err := a.resolveLogOptions(cmd, true)
 		if err != nil {
 			return err
 		}
@@ -190,7 +194,7 @@ func (a *app) logsCommand() *cobra.Command {
 		Short: "Print the active log file or directory path",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts, err := a.resolveLogOptions(cmd)
+			opts, err := a.resolveLogOptions(cmd, true)
 			if err != nil {
 				return err
 			}
@@ -228,7 +232,7 @@ func (a *app) logsCommand() *cobra.Command {
 			if tailLines < 0 {
 				return errors.New("--lines must be non-negative")
 			}
-			opts, err := a.resolveLogOptions(cmd)
+			opts, err := a.resolveLogOptions(cmd, true)
 			if err != nil {
 				return err
 			}
@@ -253,12 +257,12 @@ func (a *app) logsCommand() *cobra.Command {
 				}
 				return nil
 			}
-			target := opts.File
-			if target == "" {
-				target = logging.DailyFilePath(opts.Dir, a.nowTime())
+			if opts.File != "" {
+				fmt.Fprintf(cmd.ErrOrStderr(), "Following log file: %s\n", opts.File)
+				return logging.FollowFile(cmd.Context(), opts.File, tailLines, cmd.OutOrStdout(), 0)
 			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "Following log file: %s\n", target)
-			return logging.FollowFile(cmd.Context(), target, tailLines, cmd.OutOrStdout(), 200*time.Millisecond)
+			fmt.Fprintf(cmd.ErrOrStderr(), "Following daily log files in: %s\n", opts.Dir)
+			return logging.FollowDailyFile(cmd.Context(), opts.Dir, a.nowTime, tailLines, cmd.OutOrStdout(), 0)
 		},
 	}
 	tailCmd.Flags().IntVarP(&tailLines, "lines", "n", 50, "Number of initial trailing lines to show")
@@ -273,7 +277,7 @@ func (a *app) logsCommand() *cobra.Command {
 			if beforeDays < 0 {
 				return errors.New("--before-days must be non-negative")
 			}
-			opts, err := a.resolveLogOptions(cmd)
+			opts, err := a.resolveLogOptions(cmd, true)
 			if err != nil {
 				return err
 			}

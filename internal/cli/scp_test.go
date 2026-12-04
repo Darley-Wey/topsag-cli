@@ -34,6 +34,13 @@ func TestParseSCPArgs(t *testing.T) {
 	if err != nil || spec.direction != sshclient.CopyDownload || spec.target != "dev-project-ragflow" || spec.remotePath != "" || spec.localPath != "./dest/" {
 		t.Fatalf("download parse: %+v %v", spec, err)
 	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	spec, err = parseSCPArgs("web:/tmp/out.txt", "~/downloads/")
+	if want := filepath.Join(home, "downloads") + string(os.PathSeparator); err != nil || spec.localPath != want {
+		t.Fatalf("download directory: got %q, want %q (err=%v)", spec.localPath, want, err)
+	}
 	// Windows drive letter and local colon paths must be treated as local.
 	for _, local := range []string{`C:\Users\alice\a.txt`, `C:/a.txt`, `./file:with:colon`, `dir/sub:file`} {
 		spec, err = parseSCPArgs(local, "web:/tmp/")

@@ -104,7 +104,7 @@ func ResolveReadFile(dir, explicitFile, date string, now time.Time) (string, boo
 }
 
 // ReadLastLines reads the last n lines of path (without trailing newlines).
-// When n <= 0, all lines are returned (up to a 16 MiB safety cap).
+// When n <= 0, all lines are returned, or an error if the file exceeds 16 MiB.
 func ReadLastLines(path string, n int) ([]string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -112,20 +112,33 @@ func ReadLastLines(path string, n int) ([]string, error) {
 	}
 	defer f.Close()
 
+	lines, err := readLastLines(f, n)
+	if errors.Is(err, errLogTooLarge) {
+		return nil, fmt.Errorf("%w; open %q directly to read the complete log", err, path)
+	}
+	return lines, err
+}
+
+var errLogTooLarge = errors.New("log file exceeds the 16 MiB limit for displaying all lines")
+
+func readLastLines(r io.Reader, n int) ([]string, error) {
 	const maxAllBytes = 16 << 20
-	reader := bufio.NewReaderSize(f, 64*1024)
+	if n <= 0 {
+		r = io.LimitReader(r, maxAllBytes+1)
+	}
+	reader := bufio.NewReaderSize(r, 64*1024)
 
 	if n <= 0 {
 		var lines []string
-		var total int64
+		var total int
 		for {
 			line, err := reader.ReadString('\n')
+			total += len(line)
+			if total > maxAllBytes {
+				return nil, errLogTooLarge
+			}
 			if len(line) > 0 {
-				total += int64(len(line))
 				lines = append(lines, strings.TrimRight(line, "\r\n"))
-				if total >= maxAllBytes {
-					break
-				}
 			}
 			if errors.Is(err, io.EOF) {
 				break
@@ -169,23 +182,22 @@ func ReadLastLines(path string, n int) ([]string, error) {
 // polls for newly appended bytes until ctx is canceled. Files are closed between polls
 // so Windows processes can concurrently append or remove files without locking conflicts.
 func FollowFile(ctx context.Context, path string, initialLines int, out io.Writer, pollInterval time.Duration) error {
+	return followFile(ctx, func() string { return path }, initialLines, out, pollInterval)
+}
+
+// FollowDailyFile follows the current daily log and reads each new day's file from the start.
+func FollowDailyFile(ctx context.Context, dir string, now func() time.Time, initialLines int, out io.Writer, pollInterval time.Duration) error {
+	return followFile(ctx, func() string { return DailyFilePath(dir, now()) }, initialLines, out, pollInterval)
+}
+
+func followFile(ctx context.Context, currentPath func() string, initialLines int, out io.Writer, pollInterval time.Duration) error {
 	if pollInterval <= 0 {
 		pollInterval = 200 * time.Millisecond
 	}
-	var offset int64
-	if info, err := os.Stat(path); err == nil && !info.IsDir() {
-		if initialLines > 0 {
-			lines, err := ReadLastLines(path, initialLines)
-			if err != nil {
-				return err
-			}
-			for _, line := range lines {
-				if _, err := fmt.Fprintln(out, line); err != nil {
-					return err
-				}
-			}
-		}
-		offset = info.Size()
+	path := currentPath()
+	offset, err := writeInitialLines(path, initialLines, out)
+	if err != nil {
+		return err
 	}
 
 	ticker := time.NewTicker(pollInterval)
@@ -196,31 +208,73 @@ func FollowFile(ctx context.Context, path string, initialLines int, out io.Write
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			info, err := os.Stat(path)
-			if errors.Is(err, os.ErrNotExist) {
-				offset = 0
-				continue
-			}
+			nextPath := currentPath()
+			offset, err = copyAppended(path, offset, out)
 			if err != nil {
 				return err
 			}
-			if info.Size() < offset {
-				offset = 0
-			}
-			if info.Size() == offset {
-				continue
-			}
-			n, err := copyFromOffset(path, offset, out)
-			if err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					offset = 0
-					continue
+			if nextPath != path {
+				path = nextPath
+				offset, err = copyAppended(path, 0, out)
+				if err != nil {
+					return err
 				}
-				return err
 			}
-			offset += n
 		}
 	}
+}
+
+func writeInitialLines(path string, n int, out io.Writer) (int64, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if info.IsDir() {
+		return 0, fmt.Errorf("%q is a directory, not a log file", path)
+	}
+	size := info.Size()
+	if n > 0 {
+		lines, err := readLastLines(io.NewSectionReader(f, 0, size), n)
+		if err != nil {
+			return 0, err
+		}
+		for _, line := range lines {
+			if _, err := fmt.Fprintln(out, line); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return size, nil
+}
+
+func copyAppended(path string, offset int64, out io.Writer) (int64, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if info.Size() < offset {
+		offset = 0
+	}
+	if info.Size() == offset {
+		return offset, nil
+	}
+	n, err := copyFromOffset(path, offset, out)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	return offset + n, err
 }
 
 func copyFromOffset(path string, offset int64, out io.Writer) (int64, error) {
