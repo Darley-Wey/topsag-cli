@@ -38,17 +38,17 @@ func (e *ExitError) Error() string {
 func (e *ExitError) Unwrap() error { return e.Err }
 
 type app struct {
-	version                                                       string
-	path, url, username, captchaCode                              string
-	logLevel, logFormat, logFile                                  string
-	insecure, verifyTLS, legacyTLS, noStore, forgetSession, noOCR bool
-	logStderr                                                     bool
-	timeout                                                       time.Duration
-	store                                                         credential.Store
-	logHandle                                                     *logging.Handle
-	now                                                           func() time.Time
-	warned                                                        bool
-	reader                                                        *bufio.Reader
+	version                                                string
+	path, url, username, captchaCode                       string
+	logLevel, logFormat, logFile                           string
+	insecure, verifyTLS, legacyTLS, noStore, forgetSession bool
+	logStderr                                              bool
+	timeout                                                time.Duration
+	store                                                  credential.Store
+	logHandle                                              *logging.Handle
+	now                                                    func() time.Time
+	warned                                                 bool
+	reader                                                 *bufio.Reader
 }
 
 func (a *app) log() *slog.Logger {
@@ -100,7 +100,6 @@ func New(version string) *cobra.Command {
 	f.DurationVar(&a.timeout, "timeout", 30*time.Second, "HTTP request and SSH connection timeout")
 	f.BoolVar(&a.noStore, "no-store", false, "Do not read or write the system credential store")
 	f.BoolVar(&a.forgetSession, "forget-session", false, "Discard cached session before authenticating")
-	f.BoolVar(&a.noOCR, "no-captcha-auto", false, "Enter captcha manually")
 	f.StringVar(&a.captchaCode, "captcha", "", "Captcha for the first fetched image")
 	f.StringVar(&a.logLevel, "log-level", "", "Diagnostic log level: debug, info, warn, error, off (TOPSAG_LOG_LEVEL)")
 	f.StringVar(&a.logFormat, "log-format", "", "Diagnostic log format: text, json (TOPSAG_LOG_FORMAT)")
@@ -332,7 +331,8 @@ func (a *app) authenticate(cmd *cobra.Command, client *topsag.Client, cfg config
 			a.log().Debug("captcha solve", "captcha_attempt", attempt+1, "captcha_source", "flag")
 			return a.captchaCode, nil
 		}
-		if !a.noOCR {
+		interactive := isTerminal(cmd.InOrStdin())
+		if attempt < attempts-1 || !interactive {
 			if code, err := captcha.Recognize(data); err == nil {
 				a.log().Debug("captcha solve", "captcha_attempt", attempt+1, "captcha_source", "ocr", "captcha_ocr_ok", true)
 				return code, nil
@@ -344,7 +344,7 @@ func (a *app) authenticate(cmd *cobra.Command, client *topsag.Client, cfg config
 				return "", topsag.ErrCaptcha
 			}
 		}
-		if !isTerminal(cmd.InOrStdin()) {
+		if !interactive {
 			a.log().Warn("captcha manual input unavailable in non-interactive mode", "captcha_attempt", attempt+1)
 			return "", errors.New("captcha requires manual input; run topsag login in a terminal")
 		}
@@ -354,6 +354,7 @@ func (a *app) authenticate(cmd *cobra.Command, client *topsag.Client, cfg config
 		}
 		defer os.Remove(path)
 		a.log().Debug("captcha manual input requested", "captcha_attempt", attempt+1, "captcha_source", "manual")
+		fmt.Fprintln(cmd.ErrOrStderr(), "Automatic captcha recognition failed; enter captcha manually.")
 		fmt.Fprintf(cmd.ErrOrStderr(), "Open the captcha image: %s\n", path)
 		return a.prompt(cmd, "Captcha", "")
 	})

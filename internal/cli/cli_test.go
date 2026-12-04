@@ -88,7 +88,7 @@ func TestExpiredCacheReauthenticatesOnce(t *testing.T) {
 }
 
 func TestCLIValidationAndSafeAssetOutput(t *testing.T) {
-	for _, args := range [][]string{{"exec", "web", "echo hi"}, {"exec", "web", "--", "echo", "hi"}, {"exec", "web", "--tty", "--no-tty", "--", "true"}, {"assets", "--insecure", "--verify-tls"}} {
+	for _, args := range [][]string{{"exec", "web", "echo hi"}, {"exec", "web", "--", "echo", "hi"}, {"exec", "web", "--tty", "--no-tty", "--", "true"}, {"assets", "--insecure", "--verify-tls"}, {"assets", "--no-captcha-auto"}} {
 		cmd := New("test")
 		cmd.SetArgs(args)
 		cmd.SetOut(&bytes.Buffer{})
