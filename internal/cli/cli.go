@@ -581,7 +581,6 @@ func printAssets(out io.Writer, items []topsag.Asset, asJSON bool) error {
 		Protocol string `json:"protocol"`
 	}
 	type asset struct {
-		Index     int       `json:"index"`
 		ID        string    `json:"id"`
 		Name      string    `json:"name"`
 		RawID     string    `json:"raw_id"`
@@ -590,9 +589,9 @@ func printAssets(out io.Writer, items []topsag.Asset, asJSON bool) error {
 		Accounts  []account `json:"accounts"`
 	}
 	rows := make([]asset, 0, len(items))
-	for i, item := range items {
+	for _, item := range items {
 		id, name := item.Labels()
-		row := asset{Index: i, ID: id, Name: name, RawID: string(item.ID), AssetName: item.Name, IP: item.IP, Accounts: []account{}}
+		row := asset{ID: id, Name: name, RawID: string(item.ID), AssetName: item.Name, IP: item.IP, Accounts: []account{}}
 		for _, a := range item.Accounts {
 			row.Accounts = append(row.Accounts, account{a.Name, a.Protocol})
 		}
@@ -604,13 +603,13 @@ func printAssets(out io.Writer, items []topsag.Asset, asJSON bool) error {
 		return encoder.Encode(rows)
 	}
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "INDEX\tID\tNAME\tIP\tACCOUNTS")
+	fmt.Fprintln(w, "ID\tNAME\tIP\tACCOUNTS")
 	for _, r := range rows {
 		var accounts []string
 		for _, a := range r.Accounts {
 			accounts = append(accounts, clean(a.Name)+" ("+clean(a.Protocol)+")")
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", r.Index, clean(r.ID), clean(r.Name), clean(r.IP), strings.Join(accounts, ", "))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", clean(r.ID), clean(r.Name), clean(r.IP), strings.Join(accounts, ", "))
 	}
 	return w.Flush()
 }

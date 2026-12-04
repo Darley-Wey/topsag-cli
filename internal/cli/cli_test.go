@@ -134,7 +134,7 @@ func TestDisplayedAssetIdentifiersSelectTheSameAsset(t *testing.T) {
 	if err := printAssets(&table, []topsag.Asset{a}, false); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(table.String(), "192e0e2e10") || !strings.Contains(table.String(), "dev-project-ragflow") || !strings.Contains(table.String(), string(a.ID)) || strings.Contains(table.String(), a.Name) {
+	if strings.Contains(table.String(), "INDEX") || strings.Contains(table.String(), "192e0e2e10") || !strings.Contains(table.String(), "dev-project-ragflow") || !strings.Contains(table.String(), string(a.ID)) || strings.Contains(table.String(), a.Name) {
 		t.Fatalf("unexpected table: %s", table.String())
 	}
 	if err := printAssets(&data, []topsag.Asset{a}, true); err != nil {
