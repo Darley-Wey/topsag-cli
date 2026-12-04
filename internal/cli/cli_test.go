@@ -19,11 +19,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
-type fakeStore struct{ writes int }
+type fakeStore struct{ writes, deletes int }
 
 func (s *fakeStore) Get(_, _ string) (string, error) { return "", nil }
 func (s *fakeStore) Set(_, _, _ string) error        { s.writes++; return nil }
-func (s *fakeStore) Delete(_, _ string) error        { return nil }
+func (s *fakeStore) Delete(_, _ string) error        { s.deletes++; return nil }
 
 func TestFailedLoginPreservesConfigAndCredentials(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -171,5 +171,25 @@ func TestDisplayedAssetIdentifiersSelectTheSameAsset(t *testing.T) {
 		if err != nil || target.Asset.ID != a.ID {
 			t.Fatalf("saved alias %+v: %v", h, err)
 		}
+	}
+}
+
+func TestLogoutStillClearsCredentialsWithInvalidLogConfig(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	raw := "base_url = 'https://example.com'\nusername = 'alice'\nlog_format = 'invalid'\n"
+	if err := os.WriteFile(p, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeStore{}
+	a := &app{path: p, store: store, timeout: time.Second, logFile: filepath.Join(p, "log")}
+	cmd := &cobra.Command{Use: "logout"}
+	cmd.SetContext(context.Background())
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	if err := a.wrapRunE(a.logout)(cmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	if store.deletes != 6 {
+		t.Fatalf("credential deletions = %d, want 6", store.deletes)
 	}
 }

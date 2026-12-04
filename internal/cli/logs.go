@@ -107,7 +107,7 @@ func (a *app) resolveLogOptions(cmd *cobra.Command, requireValidConfig bool) (lo
 	if cmd != nil {
 		opts.StderrWriter = cmd.ErrOrStderr()
 		opts.OnFileError = func(err error) {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: could not write log file (%v); later entries will retry.\n", err)
+			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: diagnostic file operation failed (%v); later entries will retry.\n", err)
 		}
 	}
 	return opts, nil

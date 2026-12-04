@@ -163,7 +163,14 @@ func New(version string) *cobra.Command {
 
 func (a *app) prepare(cmd *cobra.Command, interactive bool) (config.Config, error) {
 	a.path = config.ExpandPath(a.path)
-	cfg, err := config.Load(a.path)
+	var cfg config.Config
+	var err error
+	if cmd.Name() == "logout" {
+		cfg = config.Defaults()
+		cfg.BaseURL, cfg.Username, err = config.LoadAccount(a.path)
+	} else {
+		cfg, err = config.Load(a.path)
+	}
 	if err != nil {
 		return cfg, a.configReadError(err)
 	}

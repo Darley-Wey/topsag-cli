@@ -380,9 +380,10 @@ type dailyFileWriter struct {
 	now          func() time.Time
 	onError      func(error)
 
-	cleaned bool
-	failed  bool
-	closed  bool
+	cleaned      bool
+	cleanupRetry time.Time
+	failed       bool
+	closed       bool
 }
 
 // Recreate the log directory if it was removed while a command was running.
@@ -419,10 +420,12 @@ func (w *dailyFileWriter) Write(p []byte) (int, error) {
 		w.reportLocked(err)
 		return len(p), nil
 	}
-	if w.explicitFile == "" && !w.cleaned {
-		w.cleaned = true
-		if w.maxDays > 0 {
-			_, _ = ClearDailyFiles(w.dir, w.maxDays, now)
+	if w.explicitFile == "" && w.maxDays > 0 && !w.cleaned && !now.Before(w.cleanupRetry) {
+		if _, err := ClearDailyFiles(w.dir, w.maxDays, now); err != nil {
+			w.cleanupRetry = now.Add(time.Minute)
+			w.reportLocked(err)
+		} else {
+			w.cleaned = true
 		}
 	}
 	_, writeErr := f.Write(p)

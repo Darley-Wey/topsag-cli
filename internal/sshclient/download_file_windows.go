@@ -99,7 +99,12 @@ func verifyPrivateDownloadACL(file windows.Handle, sid *windows.SID) error {
 }
 
 func preserveDownloadPermissions(dst *os.File, dir *os.Root, name string, existing os.FileInfo) error {
-	src, err := dir.Open(name)
+	parent, err := dir.Open(".")
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	src, err := openWindowsRelative(parent, name, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, windows.FILE_NON_DIRECTORY_FILE)
 	if err != nil {
 		return err
 	}
@@ -120,4 +125,62 @@ func preserveDownloadPermissions(dst *os.File, dir *os.Root, name string, existi
 	// from the temporary file's parent while applying the existing entries.
 	return windows.SetSecurityInfo(windows.Handle(dst.Fd()), windows.SE_FILE_OBJECT,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+}
+
+// Unix directory modes have no Windows equivalent. The protected ACL of
+// each new file controls access to downloaded data on this platform.
+func setDownloadDirectoryMode(_ *os.Root, _ string, _ os.FileMode) error {
+	return nil
+}
+
+func openWindowsRelative(parent *os.File, name string, access, options uint32) (*os.File, error) {
+	object, err := windows.NewNTUnicodeString(name)
+	if err != nil {
+		return nil, err
+	}
+	attrs := windows.OBJECT_ATTRIBUTES{
+		RootDirectory: windows.Handle(parent.Fd()), ObjectName: object,
+		Attributes: windows.OBJ_DONT_REPARSE,
+	}
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	var handle windows.Handle
+	err = windows.NtCreateFile(&handle, access|windows.SYNCHRONIZE, &attrs, &windows.IO_STATUS_BLOCK{},
+		nil, 0, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, windows.FILE_OPEN,
+		options|windows.FILE_OPEN_REPARSE_POINT|windows.FILE_SYNCHRONOUS_IO_NONALERT, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(handle), name), nil
+}
+
+func publishDownloadDirectory(parent *os.Root, staged, target string) error {
+	dir, err := parent.Open(".")
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	file, err := openWindowsRelative(dir, staged, windows.DELETE, windows.FILE_DIRECTORY_FILE)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	var rename struct {
+		ReplaceIfExists uint32
+		RootDirectory   windows.Handle
+		FileNameLength  uint32
+		FileName        [windows.MAX_LONG_PATH]uint16
+	}
+	name, err := windows.UTF16FromString(target)
+	if err != nil {
+		return err
+	}
+	if len(name) > len(rename.FileName) {
+		return fmt.Errorf("download destination name is too long")
+	}
+	rename.RootDirectory = windows.Handle(dir.Fd())
+	rename.FileNameLength = uint32(2 * (len(name) - 1))
+	copy(rename.FileName[:], name)
+	return windows.NtSetInformationFile(windows.Handle(file.Fd()), &windows.IO_STATUS_BLOCK{},
+		(*byte)(unsafe.Pointer(&rename)), uint32(unsafe.Offsetof(rename.FileName))+rename.FileNameLength, windows.FileRenameInformation)
 }

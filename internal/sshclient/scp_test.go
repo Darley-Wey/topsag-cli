@@ -438,3 +438,42 @@ func TestDownloadDestinationsUsesLocalFilesystemIdentity(t *testing.T) {
 		t.Fatalf("case variant: filesystem lookup = %v, check = %v", aliasErr, err)
 	}
 }
+
+func TestPublishDownloadDirectoryKeepsExistingDirectory(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, name := range []string{"staged", "existing"} {
+		if err := root.Mkdir(name, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := root.WriteFile(filepath.Join("staged", "entry"), []byte("contents"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original, err := root.Stat("existing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishDownloadDirectory(root, "staged", "existing"); err == nil {
+		t.Fatal("publication replaced the existing directory")
+	}
+	current, err := root.Stat("existing")
+	if err != nil || !os.SameFile(original, current) {
+		t.Fatalf("existing directory changed: %v", err)
+	}
+	if err := publishDownloadDirectory(root, "staged", "new"); err != nil {
+		t.Fatalf("publish to free directory name: %v", err)
+	}
+}
+
+func TestProgressEscapesControlCharacters(t *testing.T) {
+	var out bytes.Buffer
+	p := newProgressWriter(&out, "test\nfile\x1b", 1, false)
+	p.finish(1)
+	if got := out.String(); strings.Count(got, "\n") != 1 || strings.Contains(got, "\x1b") {
+		t.Fatalf("progress includes unescaped filename: %q", got)
+	}
+}

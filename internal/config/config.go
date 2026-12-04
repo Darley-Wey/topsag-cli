@@ -88,15 +88,9 @@ func ExpandPath(path string) string {
 // Load allows a missing file so login and explicit connection flags work on first use.
 func Load(path string) (Config, error) {
 	c := Defaults()
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return c, nil
-	}
-	if err != nil {
+	var err error
+	if err = readConfig(path, &c); err != nil {
 		return c, err
-	}
-	if err = toml.Unmarshal(b, &c); err != nil {
-		return c, fmt.Errorf("read config: %w", err)
 	}
 	if err = validateHosts(c); err != nil {
 		return c, err
@@ -105,6 +99,30 @@ func Load(path string) (Config, error) {
 		return c, err
 	}
 	return c, nil
+}
+
+// LoadAccount ignores settings unrelated to identifying a keyring account.
+func LoadAccount(path string) (string, string, error) {
+	var account struct {
+		BaseURL  string `toml:"base_url"`
+		Username string `toml:"username"`
+	}
+	err := readConfig(path, &account)
+	return account.BaseURL, account.Username, err
+}
+
+func readConfig(path string, dst any) error {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := toml.Unmarshal(b, dst); err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
+	return nil
 }
 
 func Defaults() Config {

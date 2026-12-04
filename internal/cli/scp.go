@@ -232,6 +232,9 @@ func (a *app) scp(cmd *cobra.Command, src, dst string, opts scpFlags) error {
 	if err = client.KeepAlive(cmd.Context()); err != nil {
 		return a.websiteError(err, cfg)
 	}
+	// Persist login state before the transfer; its completion must not re-create
+	// a cached session that another invocation may have removed with logout.
+	a.saveCredentials(cmd, cfg, "", client.Session())
 	ctx, cancel := context.WithCancel(cmd.Context())
 	done := make(chan struct{})
 	go func() {
@@ -240,7 +243,7 @@ func (a *app) scp(cmd *cobra.Command, src, dst string, opts scpFlags) error {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %v; the bastion may terminate this session.\n", err)
 		})
 	}()
-	defer func() { cancel(); <-done; a.saveCredentials(cmd, cfg, "", client.Session()) }()
+	defer func() { cancel(); <-done }()
 
 	knownHosts, legacyKnownHosts := config.KnownHostsPaths(a.path, opts.knownHosts)
 	_, err = sshclient.Copy(ctx, info, sshclient.CopyOptions{

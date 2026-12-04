@@ -265,7 +265,9 @@ func uploadDirectory(ctx context.Context, sc *sftp.Client, root *os.Root, localP
 		}
 		defer func() {
 			if err != nil {
-				_ = sc.RemoveAll(remotePath)
+				if cleanupErr := discardRemoteTree(sc, remotePath); cleanupErr != nil {
+					err = errors.Join(err, fmt.Errorf("clean up remote staging directory %q: %w", remotePath, cleanupErr))
+				}
 				res = CopyResult{}
 			}
 		}()
@@ -317,8 +319,7 @@ func uploadDirectory(ctx context.Context, sc *sftp.Client, root *os.Root, localP
 			return res, fmt.Errorf("set remote directory permissions for %s: %w", target, err)
 		}
 		if err := sc.Rename(remotePath, target); err != nil {
-			_ = sc.Chmod(remotePath, 0700)
-			return res, fmt.Errorf("publish remote directory %s: %w", target, err)
+			return res, fmt.Errorf("could not confirm publication of remote directory %q: %w", target, err)
 		}
 	}
 	return res, nil
@@ -334,6 +335,60 @@ func createPrivateRemoteDir(sc *sftp.Client, name string) error {
 		return fmt.Errorf("protect remote staging directory: %w", err)
 	}
 	return nil
+}
+
+func discardRemoteTree(sc *sftp.Client, name string) error {
+	resetErr := restoreRemoteDirectoryAccess(sc, name)
+	removeErr := sc.RemoveAll(name)
+	if removeErr == nil || errors.Is(removeErr, os.ErrNotExist) {
+		return nil
+	}
+	return errors.Join(resetErr, removeErr)
+}
+
+func restoreRemoteDirectoryAccess(sc *sftp.Client, name string) error {
+	info, err := sc.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("remote staging path %q is no longer a directory", name)
+	}
+	if err := sc.Chmod(name, 0700); err != nil {
+		return err
+	}
+	entries, err := sc.ReadDir(name)
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, entry := range entries {
+		if entry.IsDir() {
+			entryName := entry.Name()
+			if entryName == "." || entryName == ".." || path.Base(entryName) != entryName {
+				return fmt.Errorf("invalid staging directory entry %q", entryName)
+			}
+			failures = append(failures, restoreRemoteDirectoryAccess(sc, path.Join(name, entryName)))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func statUploadDestination(sc *sftp.Client, name string) (os.FileInfo, error) {
+	info, err := sc.Lstat(name)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case !info.Mode().IsRegular():
+		return nil, fmt.Errorf("remote upload destination %q is not a regular file", name)
+	default:
+		return info, nil
+	}
 }
 
 func uploadFile(ctx context.Context, sc *sftp.Client, root *os.Root, localPath, remotePath string, info os.FileInfo, o CopyOptions, logger *slog.Logger) (int64, error) {
@@ -358,16 +413,13 @@ func uploadFile(ctx context.Context, sc *sftp.Client, root *os.Root, localPath, 
 		return 0, fmt.Errorf("upload source changed: %s", localPath)
 	}
 
-	mode := opened.Mode().Perm()
-	existing, err := sc.Lstat(remotePath)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	existing, err := statUploadDestination(sc, remotePath)
+	if err != nil {
 		return 0, err
 	}
-	if existing != nil {
-		if !existing.Mode().IsRegular() {
-			return 0, fmt.Errorf("remote upload destination %s is not a regular file", remotePath)
-		}
-		mode = existing.Mode().Perm()
+	_, canReplace := sc.HasExtension("posix-rename@openssh.com")
+	if existing != nil && !canReplace {
+		return 0, fmt.Errorf("SFTP server cannot safely replace existing file %q", remotePath)
 	}
 	stageDir := path.Join(path.Dir(remotePath), ".topsag-"+rand.Text())
 	if err := createPrivateRemoteDir(sc, stageDir); err != nil {
@@ -396,15 +448,24 @@ func uploadFile(ctx context.Context, sc *sftp.Client, root *os.Root, localPath, 
 	if err := ctx.Err(); err != nil {
 		return n, err
 	}
-	if err := sc.Chmod(staged, mode); err != nil {
-		return n, fmt.Errorf("set remote file permissions for %s: %w", remotePath, err)
-	}
+	mode := opened.Mode().Perm()
 	rename := sc.Rename
-	if _, supported := sc.HasExtension("posix-rename@openssh.com"); supported {
+	if existing != nil {
+		current, err := statUploadDestination(sc, remotePath)
+		if err != nil {
+			return n, err
+		}
+		if current == nil {
+			return n, fmt.Errorf("remote upload destination changed during transfer: %q", remotePath)
+		}
+		mode = current.Mode().Perm()
 		rename = sc.PosixRename
 	}
+	if err := sc.Chmod(staged, mode); err != nil {
+		return n, fmt.Errorf("set remote file permissions for %q: %w", remotePath, err)
+	}
 	if err := rename(staged, remotePath); err != nil {
-		return n, fmt.Errorf("publish remote file %s: %w", remotePath, err)
+		return n, fmt.Errorf("could not confirm publication of remote file %q: %w", remotePath, err)
 	}
 	prog.finish(n)
 	logger.Debug("sftp uploaded file", "bytes", n, "duration_ms", time.Since(start).Milliseconds())
@@ -517,7 +578,7 @@ func openDownloadDir(parent *os.Root, name string) (*os.Root, error) {
 	return dir, nil
 }
 
-func downloadDirectory(ctx context.Context, sc *sftp.Client, remotePath string, parent *os.Root, name string, info os.FileInfo, o CopyOptions, logger *slog.Logger, res *CopyResult) error {
+func downloadDirectory(ctx context.Context, sc *sftp.Client, remotePath string, parent *os.Root, name string, info os.FileInfo, o CopyOptions, logger *slog.Logger, res *CopyResult) (err error) {
 	entries, err := sc.ReadDirContext(ctx, remotePath)
 	if err != nil {
 		return err
@@ -531,7 +592,13 @@ func downloadDirectory(ctx context.Context, sc *sftp.Client, remotePath string, 
 		if err := parent.Mkdir(name, 0700); err != nil {
 			return err
 		}
-		defer func() { _ = parent.RemoveAll(name) }()
+		defer func() {
+			if err != nil {
+				if cleanupErr := discardDownloadTree(parent, name); cleanupErr != nil {
+					err = errors.Join(err, fmt.Errorf("clean up local staging directory %q: %w", filepath.Join(parent.Name(), name), cleanupErr))
+				}
+			}
+		}()
 		counter = &CopyResult{}
 	} else if err != nil {
 		return err
@@ -578,27 +645,60 @@ func downloadDirectory(ctx context.Context, sc *sftp.Client, remotePath string, 
 	}
 
 	if target != name {
-		// Remove the provisional owner access before publishing the new tree.
-		f, err := dir.Open(".")
-		if err != nil {
+		if err := dir.Close(); err != nil {
 			return err
 		}
-		modeErr := f.Chmod(info.Mode().Perm() & 0700)
-		if err := errors.Join(modeErr, f.Close(), dir.Close()); err != nil {
+		if err := setDownloadDirectoryMode(parent, name, info.Mode().Perm()&0700); err != nil {
 			return err
 		}
-		if _, err := parent.Lstat(target); err == nil {
-			return fmt.Errorf("download directory appeared during transfer: %s", target)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if err := parent.Rename(name, target); err != nil {
-			return err
+		if err := publishDownloadDirectory(parent, name, target); err != nil {
+			return fmt.Errorf("publish download directory %q: %w", target, err)
 		}
 		res.Files += counter.Files
 		res.Bytes += counter.Bytes
 	}
 	return nil
+}
+
+func discardDownloadTree(parent *os.Root, name string) error {
+	resetErr := restoreDownloadDirectoryAccess(parent, name)
+	removeErr := parent.RemoveAll(name)
+	if removeErr == nil {
+		return nil
+	}
+	return errors.Join(resetErr, removeErr)
+}
+
+func restoreDownloadDirectoryAccess(parent *os.Root, name string) error {
+	info, err := parent.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("local staging path %q is no longer a directory", name)
+	}
+	if err := setDownloadDirectoryMode(parent, name, 0700); err != nil {
+		return err
+	}
+	dir, err := parent.OpenRoot(name)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, entry := range entries {
+		if entry.IsDir() {
+			failures = append(failures, restoreDownloadDirectoryAccess(dir, entry.Name()))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func downloadFile(ctx context.Context, sc *sftp.Client, remotePath string, dir *os.Root, localName string, info os.FileInfo, o CopyOptions, logger *slog.Logger) (int64, error) {
@@ -635,7 +735,12 @@ func downloadFile(ctx context.Context, sc *sftp.Client, remotePath string, dir *
 	srcErr := src.Close()
 	var modeErr error
 	if copyErr == nil && srcErr == nil && existing != nil {
-		modeErr = preserveDownloadPermissions(dst, dir, localName, existing)
+		current, err := dir.Lstat(localName)
+		if err != nil || !os.SameFile(existing, current) {
+			modeErr = fmt.Errorf("download destination changed during transfer: %q", localName)
+		} else {
+			modeErr = preserveDownloadPermissions(dst, dir, localName, current)
+		}
 	}
 	closeErr := dst.Close()
 	if err := errors.Join(copyErr, srcErr, modeErr, closeErr); err != nil {
@@ -712,7 +817,8 @@ func newProgressWriter(w io.Writer, name string, total int64, quiet bool) *progr
 	if f, ok := w.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
 		isTTY = true
 	}
-	return &progressWriter{w: w, name: name, total: total, quiet: quiet, isTTY: isTTY}
+	quoted := strconv.QuoteToGraphic(name)
+	return &progressWriter{w: w, name: quoted[1 : len(quoted)-1], total: total, quiet: quiet, isTTY: isTTY}
 }
 
 func (p *progressWriter) Write(b []byte) (int, error) {
