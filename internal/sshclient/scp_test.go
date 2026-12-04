@@ -472,15 +472,38 @@ func TestPublishDownloadDirectoryKeepsExistingDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := publishDownloadDirectory(root, "staged", "existing"); err == nil {
+	if err := publishNewDownload(root, "staged", "existing"); err == nil {
 		t.Fatal("publication replaced the existing directory")
 	}
 	current, err := root.Stat("existing")
 	if err != nil || !os.SameFile(original, current) {
 		t.Fatalf("existing directory changed: %v", err)
 	}
-	if err := publishDownloadDirectory(root, "staged", "new"); err != nil {
+	if err := publishNewDownload(root, "staged", "new"); err != nil {
 		t.Fatalf("publish to free directory name: %v", err)
+	}
+}
+
+func TestPublishNewDownloadKeepsExistingFile(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, name := range []string{"staged", "existing"} {
+		if err := root.WriteFile(name, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := publishNewDownload(root, "staged", "existing"); err == nil {
+		t.Fatal("publication replaced the existing file")
+	}
+	content, err := root.ReadFile("existing")
+	if err != nil || string(content) != "existing" {
+		t.Fatalf("existing file changed: %q, %v", content, err)
+	}
+	if err := publishNewDownload(root, "staged", "new"); err != nil {
+		t.Fatalf("publish to free filename: %v", err)
 	}
 }
 

@@ -672,7 +672,7 @@ func downloadDirectory(ctx context.Context, sc *sftp.Client, remotePath string, 
 		if err := setDownloadDirectoryMode(parent, name, info.Mode().Perm()&0700); err != nil {
 			return err
 		}
-		if err := publishDownloadDirectory(parent, name, target); err != nil {
+		if err := publishNewDownload(parent, name, target); err != nil {
 			return fmt.Errorf("publish download directory %q without replacing an existing destination: %w", target, err)
 		}
 		res.Files += counter.Files
@@ -770,8 +770,12 @@ func downloadFile(ctx context.Context, sc *sftp.Client, remotePath string, dir *
 	if err := ctx.Err(); err != nil {
 		return n, err
 	}
-	if err := dir.Rename(staged, localName); err != nil {
-		return n, fmt.Errorf("publish downloaded file %s: %w", localName, err)
+	publish := dir.Rename
+	if existing == nil {
+		publish = func(staged, target string) error { return publishNewDownload(dir, staged, target) }
+	}
+	if err := publish(staged, localName); err != nil {
+		return n, fmt.Errorf("publish downloaded file %q: %w", localName, err)
 	}
 	staged = ""
 	prog.finish(n)

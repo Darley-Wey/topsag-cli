@@ -5,6 +5,7 @@ import (
 	"os"
 	"unsafe"
 
+	"github.com/Darley-Wey/topsag-cli/v2/internal/fileaccess"
 	"golang.org/x/sys/windows"
 )
 
@@ -32,13 +33,7 @@ func createPrivateDownloadFile(dir *os.Root, name string) (*os.File, error) {
 		return nil, fmt.Errorf("destination filesystem does not support persistent ACLs")
 	}
 
-	user, err := windows.GetCurrentThreadEffectiveToken().GetTokenUser()
-	if err != nil {
-		return nil, err
-	}
-	sid := user.User.Sid.String()
-	// Protect the DACL from inheritance and grant access only to this user.
-	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;;FA;;;" + sid + ")")
+	sd, sid, err := fileaccess.PrivateWindowsDescriptor()
 	if err != nil {
 		return nil, err
 	}
@@ -61,41 +56,13 @@ func createPrivateDownloadFile(dir *os.Root, name string) (*os.File, error) {
 		return nil, err
 	}
 	// Verify the filesystem honored the descriptor before returning a writable file.
-	if err := verifyPrivateDownloadACL(file, user.User.Sid); err != nil {
+	if err := fileaccess.VerifyPrivateWindowsACL(file, sid); err != nil {
 		_ = windows.CloseHandle(file)
 		_ = dir.Remove(name)
 		return nil, err
 	}
 	// Publication renames within this directory; the protected DACL moves with the file.
 	return os.NewFile(uintptr(file), name), nil
-}
-
-func verifyPrivateDownloadACL(file windows.Handle, sid *windows.SID) error {
-	sd, err := windows.GetSecurityInfo(file, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
-	if err != nil {
-		return err
-	}
-	owner, _, err := sd.Owner()
-	if err != nil || owner == nil || !owner.Equals(sid) {
-		return fmt.Errorf("download file is not owned by the current user")
-	}
-	control, _, err := sd.Control()
-	if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
-		return fmt.Errorf("download file ACL permits inheritance")
-	}
-	acl, _, err := sd.DACL()
-	if err != nil || acl == nil || acl.AceCount != 1 {
-		return fmt.Errorf("download file ACL is not private")
-	}
-	var ace *windows.ACCESS_ALLOWED_ACE
-	if err := windows.GetAce(acl, 0, &ace); err != nil {
-		return err
-	}
-	if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE ||
-		!(*windows.SID)(unsafe.Pointer(&ace.SidStart)).Equals(sid) {
-		return fmt.Errorf("download file ACL grants access to another account")
-	}
-	return nil
 }
 
 func preserveDownloadPermissions(dst *os.File, dir *os.Root, name string, existing os.FileInfo) error {
@@ -153,13 +120,13 @@ func openWindowsRelative(parent *os.File, name string, access, options uint32) (
 	return os.NewFile(uintptr(handle), name), nil
 }
 
-func publishDownloadDirectory(parent *os.Root, staged, target string) error {
+func publishNewDownload(parent *os.Root, staged, target string) error {
 	dir, err := parent.Open(".")
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
-	file, err := openWindowsRelative(dir, staged, windows.DELETE, windows.FILE_DIRECTORY_FILE)
+	file, err := openWindowsRelative(dir, staged, windows.DELETE, 0)
 	if err != nil {
 		return err
 	}

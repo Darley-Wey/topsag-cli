@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/Darley-Wey/topsag-cli/v2/internal/fileaccess"
 	"golang.org/x/sys/windows"
 )
 
@@ -33,7 +34,7 @@ func TestPrivateDownloadACLRemainsAfterPublication(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer f.Close()
-		if err := verifyPrivateDownloadACL(windows.Handle(f.Fd()), user.User.Sid); err != nil {
+		if err := fileaccess.VerifyPrivateWindowsACL(windows.Handle(f.Fd()), user.User.Sid); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)

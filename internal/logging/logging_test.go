@@ -505,3 +505,23 @@ func TestExplicitWriterFollowsReplacementAndRecovers(t *testing.T) {
 		t.Fatalf("rotated log = %q, %v", data, err)
 	}
 }
+
+func TestLogWriterRejectsExistingSharedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.log")
+	if err := os.WriteFile(path, []byte("previous content"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if h, err := Setup(Options{File: path}); err == nil {
+		_ = h.Close()
+		t.Fatal("accepted an existing log without private permissions")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "previous content" {
+		t.Fatalf("existing log changed: %q, %v", got, err)
+	}
+}

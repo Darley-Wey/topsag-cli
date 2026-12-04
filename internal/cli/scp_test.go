@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -41,11 +42,26 @@ func TestParseSCPArgs(t *testing.T) {
 	if want := filepath.Join(home, "downloads") + string(os.PathSeparator); err != nil || spec.localPath != want {
 		t.Fatalf("download directory: got %q, want %q (err=%v)", spec.localPath, want, err)
 	}
-	// Windows drive letter and local colon paths must be treated as local.
-	for _, local := range []string{`C:\Users\alice\a.txt`, `C:/a.txt`, `./file:with:colon`, `dir/sub:file`} {
+	// Paths with colons can be made explicitly local on any platform.
+	for _, local := range []string{`./file:with:colon`, `dir/sub:file`} {
 		spec, err = parseSCPArgs(local, "web:/tmp/")
 		if err != nil || spec.direction != sshclient.CopyUpload || spec.localPath != local {
 			t.Fatalf("local path %q misclassified: %+v %v", local, spec, err)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		for _, local := range []string{`C:\Users\alice\a.txt`, `C:/a.txt`} {
+			spec, err = parseSCPArgs(local, "web:/tmp/")
+			if err != nil || spec.localPath != local {
+				t.Fatalf("Windows path %q misclassified: %+v %v", local, spec, err)
+			}
+		}
+	} else {
+		for _, remote := range []string{"c:", "c:/remote"} {
+			spec, err = parseSCPArgs(remote, "./dest")
+			if err != nil || spec.target != "c" || spec.direction != sshclient.CopyDownload {
+				t.Fatalf("single-letter alias %q misclassified: %+v %v", remote, spec, err)
+			}
 		}
 	}
 	// Reject both local, both remote, or missing host before colon.

@@ -6,7 +6,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func publishDownloadDirectory(parent *os.Root, staged, target string) error {
+func publishNewDownload(parent *os.Root, staged, target string) error {
 	dir, err := parent.Open(".")
 	if err != nil {
 		return err

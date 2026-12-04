@@ -7,6 +7,6 @@ import (
 	"os"
 )
 
-func publishDownloadDirectory(_ *os.Root, _, _ string) error {
-	return fmt.Errorf("this platform does not support publishing a directory without replacing an existing target")
+func publishNewDownload(_ *os.Root, _, _ string) error {
+	return fmt.Errorf("this platform does not support publishing a download without replacing an existing target")
 }

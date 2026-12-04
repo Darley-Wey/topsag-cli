@@ -388,15 +388,14 @@ type dailyFileWriter struct {
 
 // Recreate the log directory if it was removed while a command was running.
 func openLogFile(path string) (*os.File, error) {
-	const flags = os.O_CREATE | os.O_APPEND | os.O_WRONLY
-	f, err := os.OpenFile(path, flags, 0600)
+	f, err := openPrivateLog(path)
 	if !errors.Is(err, os.ErrNotExist) {
 		return f, err
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	return os.OpenFile(path, flags, 0600)
+	return openPrivateLog(path)
 }
 
 func (w *dailyFileWriter) Write(p []byte) (int, error) {

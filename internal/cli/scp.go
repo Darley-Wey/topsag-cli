@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -85,7 +86,7 @@ func parseSCPEndpoint(arg string) (target, remotePath string, isRemote bool, err
 		return "", "", false, nil
 	}
 	// Treat Windows drive letters (e.g. C:\foo or C:/foo) as local paths.
-	if colon == 1 && isASCIIAlpha(arg[0]) && (len(arg) == 2 || arg[2] == '\\' || arg[2] == '/') {
+	if runtime.GOOS == "windows" && colon == 1 && isASCIIAlpha(arg[0]) && (len(arg) == 2 || arg[2] == '\\' || arg[2] == '/') {
 		return "", "", false, nil
 	}
 	// A path separator before ':' denotes a local path containing a colon (OpenSSH scp rule).
