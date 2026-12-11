@@ -2,7 +2,7 @@
 
 使用 Go 编写的 TopSAG（天融信堡垒机）非官方命令行工具。
 
-通过独立的 `topsag` 命令登录堡垒机、查询资产、进入 SSH 或执行单次远程命令。内置 SSH 客户端和本地验证码识别；
+通过独立的 `topsag` 命令登录堡垒机、查询资产、进入 SSH 或执行单次远程命令。
 
 ## 安装与构建
 
@@ -146,8 +146,6 @@ topsag --config ./config.toml assets
 topsag assets --forget-session
 ```
 
-验证码默认使用编入二进制的数字模板本地自动识别。识别不确定或被拒绝时自动刷新重试；仅当自动识别连续失败时，在交互终端中才提示退回手动输入并显示临时图片文件位置，输入后删除该临时图片。需要额外网页认证的账号会提示对应状态，不跳过额外认证。
-
 ### HTTPS 与 SSH 主机指纹
 
 默认校验 HTTPS 证书。自签名部署可显式使用 `--insecure` 或配置 `insecure = true`；`--verify-tls` 覆盖配置并恢复校验。
@@ -164,7 +162,7 @@ topsag ssh web --ssh-port 2222
 
 ## 诊断日志
 
-内置基于 Go 标准库 `log/slog` 的结构化诊断日志，用于排查 HTTPS/TLS、登录与验证码、凭据缓存、资产匹配、SSO 换票以及 SSH 握手与心跳问题。
+内置基于 Go 标准库 `log/slog` 的结构化诊断日志，
 
 默认行为为 **`warn` 级别静默落盘**（不输出到 `stderr`），按天分文件（`topsag-YYYY-MM-DD.log`，Unix 权限 `0600`，Windows 使用私有 ACL）并自动清理超过 7 天的过期日志；采用延迟建文件策略，正常成功执行不会产生空日志文件。若现有日志文件允许其他账户访问，日志写入会提示权限错误。
 
@@ -195,8 +193,6 @@ topsag --log-level debug --log-format json --log-file ./debug.log exec web -- 'u
 
 传输或服务端返回的错误正文只显示在命令错误输出中，持久化日志和日志镜像仅保留固定的错误类别。
 
-**安全与脱敏保证**：日志永不记录用户密码、Session Token、验证码图片或文本、SSO 临时凭据、HTTP 原始响应体以及 `topsag exec` 远端命令原文（仅记录目标资产、账号、PTY 模式、命令字节数与退出码）。
-
 ## 开发与发布
 
 ```sh
@@ -204,8 +200,6 @@ make test                   # 本地 HTTP/SSH 集成测试及 race 检查
 make check                  # go vet 和格式检查
 make release VERSION=v2.0.0 # 六个平台架构的发布包与 SHA-256 校验文件
 ```
-
-代码按 CLI、配置、凭据存储、TopSAG 协议、验证码和 SSH 客户端分包。测试覆盖旧版加密向量、验证码图片处理、分页和令牌更新、登录失败时不保存、目标歧义拒绝、真实本地 SSH 握手、PTY、100 KB 输出、退出码、取消、窗口变化及终端恢复。测试不需要真实堡垒机或个人密钥环。
 
 GitHub Actions 在 macOS、Linux 和 Windows 上运行测试。推送 `v*` 版本标签会执行测试、构建六份发布包并创建 GitHub Release；普通构建和安装不会发布任何内容。
 
