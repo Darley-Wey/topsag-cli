@@ -31,10 +31,13 @@ topsag login
 topsag assets
 topsag assets --json
 topsag ssh web
-topsag ssh 192.0.2.10 --account ops
-topsag exec web -- 'hostname; uptime'
-topsag exec web -- 'exit 23'
+topsag ssh ops@192.0.2.10
+topsag ssh -l ops 192.0.2.10
+topsag ssh web 'hostname; uptime'
+topsag ssh web ls -la
+topsag ssh web 'exit 23'
 echo $?                     # 23
+topsag exec web -- 'hostname; uptime'
 topsag scp ./app.tar.gz web:/tmp/
 topsag scp web:/var/log/app.log ./
 topsag scp -r ./dist web:/opt/app
@@ -46,17 +49,18 @@ topsag logout
 ```sh
 topsag ssh dev-project-ragflow
 topsag ssh 192.0.2.10
-topsag exec dev-project-ragflow -- 'uptime'
+topsag ssh dev-project-ragflow uptime
 ```
 
-`TARGET` 支持配置别名、原始 `_id`、精确语义名称、IP，也兼容完整 `assetName`。配置别名优先；原始 `_id` 优先于语义名称。名称/IP 匹配多个资产时拒绝连接，并列出候选项，可用完整资产名称或原始 `_id` 区分。多个授权 SSH 账号时，使用 `--account` 指定账号。
+`TARGET` 支持配置别名、原始 `_id`、精确语义名称、IP，也兼容完整 `assetName`。配置别名优先；原始 `_id` 优先于语义名称。名称/IP 匹配多个资产时拒绝连接，并列出候选项，可用完整资产名称或原始 `_id` 区分。多个授权 SSH 账号时，使用 `ACCOUNT@TARGET` 或 `-l` / `--account` 指定账号。
 
 `assets --json` 中 `id` / `name` 与表格一致，另外保留 `asset_name` 供排查完整名称；兼容字段 `raw_id` 与 `id` 相同。没有 `-`，或分隔符两侧为空的名称保持原样。名称缩短只影响显示和目标选择，发送给堡垒机的资产 ID、名称仍使用原值。
 
-单次命令在 `--` 后作为一个完整的 shell 字符串传入，由远端 shell 解释。CLI 不拼接或重新转义命令，也不自动重试已经发出的命令。诊断信息写入 stderr，stdout 用于远端输出或资产列表。
+`topsag ssh` 采用 OpenSSH `ssh` 风格的参数解析：`topsag ssh [选项] [ACCOUNT@]TARGET [COMMAND [ARG...]]`。自身选项（如 `-l`/`--account`、`-p`/`--ssh-port`、`-t`/`--tty`、`-T`/`--no-tty`、`--accept-new`、`--timeout`）写在 `TARGET` 之前；`TARGET` 之后的参数不再按选项解析，无需 `--`，会按空格拼接后交给远端 shell 执行。需要严格以单个引号字符串传入且允许选项后置时，继续使用兼容子命令 `topsag exec TARGET -- 'COMMAND'`。CLI 不会重新转义命令，也不自动重试已经发出的命令。执行远程命令时不会向终端输出会话过期重登、验证码自动刷新等客户端状态提示（仍会记录到诊断日志），保证输出只包含远端内容；这类提示仅在 `assets`、`login` 等 CLI 自身命令中写入 stderr。
 
 ```sh
-topsag exec web -- 'printf "%s\n" "$HOME"'
+topsag ssh web 'printf "%s\n" "$HOME"'
+topsag ssh -T web 'cat /etc/hosts' > hosts.txt
 topsag exec web --no-tty -- 'cat /etc/hosts' > hosts.txt
 ```
 
@@ -64,9 +68,9 @@ topsag exec web --no-tty -- 'cat /etc/hosts' > hosts.txt
 
 ### PTY 与单次命令
 
-部分 TopSAG 部署的非 TTY 会话在输出约 8 KB 后会断开，旧实现已有此兼容处理。因此 `exec` 默认申请远端 PTY，也可显式使用 `--tty`。
+部分 TopSAG 部署的非 TTY 会话在输出约 8 KB 后会断开，旧实现已有此兼容处理。因此 `ssh` 远程命令和 `exec` 默认申请远端 PTY，也可显式使用 `-t` / `--tty`。
 
-PTY 会影响换行、颜色和缓冲方式，远端通常会合并 stdout/stderr。传输二进制或需要分别重定向 stdout/stderr 时使用 `--no-tty`，并先确认当前堡垒机支持大输出。PTY 被拒绝时直接报错，不静默降级。
+PTY 会影响换行、颜色和缓冲方式，远端通常会合并 stdout/stderr。传输二进制或需要分别重定向 stdout/stderr 时使用 `-T` / `--no-tty`，并先确认当前堡垒机支持大输出。PTY 被拒绝时直接报错，不静默降级。
 
 远端正常退出时返回其退出码；SSH 传输失败或没有收到退出状态时返回 255，命令是否完成可能未知；取消返回 130，其他本地错误返回 1。收到失败后请先确认远端执行结果，再决定是否重试有副作用的命令。
 
@@ -155,9 +159,9 @@ topsag assets --forget-session
 SSH 指纹独立保存在配置文件同目录下的 `known_hosts`，可用 `--known-hosts` 指定路径。首次交互连接会显示指纹并询问是否信任；非交互连接遇到未知指纹时退出。确认服务器身份后可使用 `--accept-new` 接受新主机；已保存的指纹发生变化时仍然拒绝连接。使用默认配置目录升级时，新版对尚未保存的主机继续核对旧版 `topsag-ssh/known_hosts` 中的指纹。设置了旧版 `TOPSAG_SSH_CONFIG` 的调用会继续核对该旧配置旁的指纹。迁移其他自定义配置目录时，可通过 `--known-hosts` 指向原文件。
 
 ```sh
-topsag ssh web --accept-new
-topsag exec web --timeout 15s -- 'uptime'
-topsag ssh web --ssh-port 2222
+topsag ssh --accept-new web
+topsag ssh --timeout 15s web uptime
+topsag ssh -p 2222 web
 ```
 
 ## 诊断日志
