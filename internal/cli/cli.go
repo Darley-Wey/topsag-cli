@@ -48,7 +48,15 @@ type app struct {
 	logHandle                                              *logging.Handle
 	now                                                    func() time.Time
 	warned                                                 bool
+	quietStatus                                            bool
 	reader                                                 *bufio.Reader
+}
+
+func (a *app) statusf(cmd *cobra.Command, format string, args ...any) {
+	if a.quietStatus {
+		return
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), format, args...)
 }
 
 func (a *app) log() *slog.Logger {
@@ -58,8 +66,28 @@ func (a *app) log() *slog.Logger {
 	return a.logHandle.Logger()
 }
 
+func suppressClientStatus(cmd *cobra.Command, args []string) bool {
+	if cmd == nil {
+		return false
+	}
+	switch cmd.Name() {
+	case "exec":
+		return true
+	case "ssh":
+		if len(args) > 1 {
+			return true
+		}
+		noTTY, err := cmd.Flags().GetBool("no-tty")
+		return err == nil && noTTY
+	default:
+		return false
+	}
+}
+
 func (a *app) wrapRunE(fn func(cmd *cobra.Command, args []string) error) func(cmd *cobra.Command, args []string) error {
 	return func(cmd *cobra.Command, args []string) error {
+		a.quietStatus = suppressClientStatus(cmd, args)
+		defer func() { a.quietStatus = false }()
 		if err := a.initLogging(cmd); err != nil {
 			if cmd.Name() != "logout" {
 				return err
@@ -90,8 +118,11 @@ func (a *app) wrapRunE(fn func(cmd *cobra.Command, args []string) error) func(cm
 }
 
 func New(version string) *cobra.Command {
-	a := &app{version: version, store: credential.System{}}
-	root := &cobra.Command{Use: "topsag", Short: "Connect to TopSAG assets from an independent SSH client", Version: version, SilenceUsage: true, SilenceErrors: true}
+	return newWithApp(&app{version: version, store: credential.System{}})
+}
+
+func newWithApp(a *app) *cobra.Command {
+	root := &cobra.Command{Use: "topsag", Short: "Connect to TopSAG assets from an independent SSH client", Version: a.version, SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
 	f := root.PersistentFlags()
 	f.StringVar(&a.path, "config", config.DefaultPath(), "Tool configuration file (TOPSAG_CONFIG)")
@@ -126,7 +157,7 @@ func New(version string) *cobra.Command {
 		return printAssets(cmd.OutOrStdout(), items, asJSON)
 	})}
 	assets.Flags().BoolVar(&asJSON, "json", false, "Emit asset metadata as JSON (no credentials)")
-	root.AddCommand(a.sshCommand(), a.execCommand(), a.configCommand(), a.logsCommand(), a.scpCommand(), login, logout, assets, &cobra.Command{Use: "version", Short: "Print version", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) { fmt.Fprintln(cmd.OutOrStdout(), version) }})
+	root.AddCommand(a.sshCommand(), a.execCommand(), a.configCommand(), a.logsCommand(), a.scpCommand(), login, logout, assets, &cobra.Command{Use: "version", Short: "Print version", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) { fmt.Fprintln(cmd.OutOrStdout(), a.version) }})
 	return root
 }
 
@@ -345,7 +376,7 @@ func (a *app) prompt(cmd *cobra.Command, label, def string) (string, error) {
 func (a *app) storeWarning(cmd *cobra.Command) {
 	if !a.warned {
 		a.log().Warn("credential store unavailable")
-		fmt.Fprintln(cmd.ErrOrStderr(), "Credential store unavailable; credentials will not be cached. Use --no-store to disable it explicitly.")
+		a.statusf(cmd, "Credential store unavailable; credentials will not be cached. Use --no-store to disable it explicitly.\n")
 		a.warned = true
 	}
 }
@@ -429,7 +460,7 @@ func (a *app) authenticate(cmd *cobra.Command, client *topsag.Client, cfg config
 				a.log().Debug("captcha ocr unclear", "captcha_attempt", attempt+1, "captcha_source", "ocr", "captcha_ocr_ok", false, "err", err)
 			}
 			if attempt < attempts-1 {
-				fmt.Fprintf(cmd.ErrOrStderr(), "Captcha unclear; refreshing (%d/%d).\n", attempt+1, attempts)
+				a.statusf(cmd, "Captcha unclear; refreshing (%d/%d).\n", attempt+1, attempts)
 				return "", topsag.ErrCaptcha
 			}
 		}
@@ -548,7 +579,7 @@ func (a *app) assets(cmd *cobra.Command, client *topsag.Client, cfg config.Confi
 	items, err := client.Assets(cmd.Context())
 	if errors.Is(err, topsag.ErrAuthExpired) {
 		a.log().Warn("cached session expired; re-authenticating")
-		fmt.Fprintln(cmd.ErrOrStderr(), "Session expired; logging in again.")
+		a.statusf(cmd, "Session expired; logging in again.\n")
 		password, err = a.authenticate(cmd, client, cfg)
 		if err != nil {
 			return nil, err
@@ -619,7 +650,7 @@ func (a *app) connect(cmd *cobra.Command, opts connectOptions) error {
 	go func() {
 		defer close(done)
 		client.Heartbeat(ctx, 5*time.Second, func(err error) {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %v; the bastion may terminate this session.\n", err)
+			a.statusf(cmd, "Warning: %v; the bastion may terminate this session.\n", err)
 		})
 	}()
 	defer func() { cancel(); <-done; a.saveCredentials(cmd, cfg, "", client.Session()) }()

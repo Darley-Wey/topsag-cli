@@ -12,12 +12,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/Darley-Wey/topsag-cli/v2/internal/credential"
 	"github.com/Darley-Wey/topsag-cli/v2/internal/topsag"
 	"golang.org/x/crypto/ssh"
 )
@@ -330,5 +332,81 @@ func TestSSHOpenSSHSubsetAndExecCompatibility(t *testing.T) {
 	mu.Unlock()
 	if got.account != "ops" || got.pty || got.command != "hostname; uptime" {
 		t.Fatalf("unexpected compat exec call: %+v", got)
+	}
+}
+
+type staleSessionStore struct {
+	session string
+}
+
+func (s *staleSessionStore) Get(service, _ string) (string, error) {
+	if service == credential.SessionService {
+		return s.session, nil
+	}
+	return "", errors.New("not found")
+}
+func (s *staleSessionStore) Set(_, _, _ string) error { return errors.New("store unavailable") }
+func (s *staleSessionStore) Delete(_, _ string) error { return nil }
+
+func TestRemoteCommandSuppressesClientStatusMessages(t *testing.T) {
+	clearLogEnv(t)
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.toml")
+	// Point log dir at a regular file so diagnostic file writes fail and trigger OnFileError.
+	badLogDir := filepath.Join(tmp, "not-a-dir")
+	if err := os.WriteFile(badLogDir, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TOPSAG_LOG_DIR", badLogDir)
+
+	expectUser := base64.StdEncoding.EncodeToString([]byte("default@ssh-session-77"))
+	expectPass := "ssh-reauth-pw"
+	sshPort := startLocalSSHExecServer(t, expectUser, expectPass, "remote err\n", 0, func(recordedSSHCall) {})
+	accounts := `[{"_id":"acc-ops","account":"ops","protocol":"SSH","authType":0}]`
+	api := startMockTopSAGServer(t, "ssh-session-77", expectPass, accounts, true, nil)
+
+	t.Setenv("TOPSAG_PASSWORD", "login-secret-pw")
+	staleSession := `{"token":"stale-tok","user_info":{"userName":"alice","userId":"7","companyAlias":"default"},"company_alias":"default"}`
+
+	runWithStore := func(args ...string) (string, string, error) {
+		a := &app{version: "test", store: &staleSessionStore{session: staleSession}}
+		root := newWithApp(a)
+		var stdout, stderr bytes.Buffer
+		root.SetIn(strings.NewReader(""))
+		root.SetOut(&stdout)
+		root.SetErr(&stderr)
+		root.SetArgs(append([]string{"--config", cfgPath, "--url", api.URL, "--username", "alice"}, args...))
+		err := root.Execute()
+		return stdout.String(), stderr.String(), err
+	}
+
+	// Remote command via `topsag ssh` preserves remote stderr and suppresses all client status warnings.
+	out, stderr, err := runWithStore("ssh", "-T", "-p", fmt.Sprint(sshPort), "--accept-new", "web-prod", "uptime")
+	if err != nil {
+		t.Fatalf("ssh command failed: %v\nstderr:\n%s", err, stderr)
+	}
+	if out != "ok:uptime\n" || stderr != "remote err\n" {
+		t.Fatalf("unexpected ssh output: out=%q stderr=%q", out, stderr)
+	}
+
+	// Remote command via `topsag exec` also preserves only remote output.
+	out, stderr, err = runWithStore("exec", "web-prod", "--ssh-port", fmt.Sprint(sshPort), "--no-tty", "--", "uptime")
+	if err != nil {
+		t.Fatalf("exec command failed: %v\nstderr:\n%s", err, stderr)
+	}
+	if out != "ok:uptime\n" || stderr != "remote err\n" {
+		t.Fatalf("unexpected exec output: out=%q stderr=%q", out, stderr)
+	}
+
+	// Own CLI command (`topsag assets`) still reports session expiration and log warnings on stderr.
+	_, stderr, err = runWithStore("assets")
+	if err != nil {
+		t.Fatalf("assets failed: %v\nstderr:\n%s", err, stderr)
+	}
+	if !strings.Contains(stderr, "Session expired; logging in again.") {
+		t.Fatalf("expected session expired notice on assets stderr, got: %q", stderr)
+	}
+	if !strings.Contains(stderr, "Warning: diagnostic file operation failed") {
+		t.Fatalf("expected diagnostic file warning on assets stderr, got: %q", stderr)
 	}
 }
