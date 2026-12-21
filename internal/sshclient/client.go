@@ -237,8 +237,8 @@ func Run(ctx context.Context, info topsag.Connection, o Options) (code int, runE
 	if f, ok := o.Stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
 		fd = int(f.Fd())
 	}
-	if o.Command == "" && fd < 0 {
-		return 255, errors.New("interactive SSH requires a terminal; use topsag exec for commands")
+	if o.Command == "" && o.TTY && fd < 0 {
+		return 255, errors.New("interactive SSH requires a terminal; pass a remote command or disable PTY")
 	}
 	width, height := 80, 24
 	if o.TTY {

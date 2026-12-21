@@ -126,39 +126,118 @@ func New(version string) *cobra.Command {
 		return printAssets(cmd.OutOrStdout(), items, asJSON)
 	})}
 	assets.Flags().BoolVar(&asJSON, "json", false, "Emit asset metadata as JSON (no credentials)")
-	for _, name := range []string{"ssh", "exec"} {
-		commandName := name
-		use, short := "ssh TARGET", "Open an interactive SSH session"
-		if name == "exec" {
-			use, short = "exec TARGET -- 'COMMAND'", "Execute one remote shell command and preserve its exit status"
-		}
-		var tty, noTTY, acceptNew bool
-		var knownHosts, account string
-		var sshPort int
-		child := &cobra.Command{Use: use, Short: short, Args: func(cmd *cobra.Command, args []string) error {
-			if commandName == "ssh" {
-				return cobra.ExactArgs(1)(cmd, args)
+	root.AddCommand(a.sshCommand(), a.execCommand(), a.configCommand(), a.logsCommand(), a.scpCommand(), login, logout, assets, &cobra.Command{Use: "version", Short: "Print version", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) { fmt.Fprintln(cmd.OutOrStdout(), version) }})
+	return root
+}
+
+type connectOptions struct {
+	target     string
+	remote     string
+	account    string
+	sshPort    int
+	tty        bool
+	noTTY      bool
+	acceptNew  bool
+	knownHosts string
+}
+
+func (a *app) sshCommand() *cobra.Command {
+	var opts connectOptions
+	cmd := &cobra.Command{
+		Use:                   "ssh [flags] [ACCOUNT@]TARGET [COMMAND [ARG...]]",
+		Short:                 "Open an interactive SSH session or execute a remote command",
+		DisableFlagsInUseLine: true,
+		Args: func(_ *cobra.Command, args []string) error {
+			_, _, _, err := parseSSHArgs(args, opts.account)
+			return err
+		},
+		RunE: a.wrapRunE(func(cmd *cobra.Command, args []string) error {
+			target, account, remote, err := parseSSHArgs(args, opts.account)
+			if err != nil {
+				return err
 			}
+			runOpts := opts
+			runOpts.target = target
+			runOpts.account = account
+			runOpts.remote = remote
+			return a.connect(cmd, runOpts)
+		}),
+	}
+	// Follow OpenSSH flag parsing on `ssh`: stop parsing options at TARGET so
+	// remote command arguments (including flags like `-la` or `--help`) do not
+	// need `--`.
+	cmd.Flags().SetInterspersed(false)
+	cmd.Flags().StringVarP(&opts.account, "account", "l", "", "Authorized SSH account name")
+	cmd.Flags().IntVarP(&opts.sshPort, "ssh-port", "p", 0, "Bastion SSH port (default config or 2222)")
+	cmd.Flags().StringVar(&opts.knownHosts, "known-hosts", "", "Tool-owned known_hosts file (default beside config)")
+	cmd.Flags().BoolVar(&opts.acceptNew, "accept-new", false, "Trust previously unseen host keys; changed keys are rejected")
+	cmd.Flags().BoolVarP(&opts.tty, "tty", "t", false, "Allocate a remote PTY (the default for TopSAG compatibility)")
+	cmd.Flags().BoolVarP(&opts.noTTY, "no-tty", "T", false, "Disable PTY for clean binary output and separate stdout/stderr")
+	cmd.MarkFlagsMutuallyExclusive("tty", "no-tty")
+	return cmd
+}
+
+func (a *app) execCommand() *cobra.Command {
+	var opts connectOptions
+	cmd := &cobra.Command{
+		Use:   "exec TARGET -- 'COMMAND'",
+		Short: "Execute one remote shell command and preserve its exit status",
+		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 2 || cmd.ArgsLenAtDash() != 1 || strings.TrimSpace(args[1]) == "" {
 				return errors.New("usage: topsag exec TARGET -- 'COMMAND' (pass the remote shell command as one quoted argument)")
 			}
 			return nil
-		}, RunE: a.wrapRunE(func(cmd *cobra.Command, args []string) error {
-			return a.connect(cmd, args, commandName, account, sshPort, tty, noTTY, acceptNew, knownHosts)
-		})}
-		child.Flags().StringVar(&account, "account", "", "Authorized SSH account name")
-		child.Flags().IntVar(&sshPort, "ssh-port", 0, "Bastion SSH port (default config or 2222)")
-		child.Flags().StringVar(&knownHosts, "known-hosts", "", "Tool-owned known_hosts file (default beside config)")
-		child.Flags().BoolVar(&acceptNew, "accept-new", false, "Trust previously unseen host keys; changed keys are rejected")
-		if name == "exec" {
-			child.Flags().BoolVar(&tty, "tty", false, "Allocate a remote PTY (the default for TopSAG compatibility)")
-			child.Flags().BoolVar(&noTTY, "no-tty", false, "Disable PTY for clean binary output and separate stdout/stderr")
-			child.MarkFlagsMutuallyExclusive("tty", "no-tty")
-		}
-		root.AddCommand(child)
+		},
+		RunE: a.wrapRunE(func(cmd *cobra.Command, args []string) error {
+			runOpts := opts
+			runOpts.target = args[0]
+			runOpts.remote = args[1]
+			return a.connect(cmd, runOpts)
+		}),
 	}
-	root.AddCommand(a.configCommand(), a.logsCommand(), a.scpCommand(), login, logout, assets, &cobra.Command{Use: "version", Short: "Print version", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) { fmt.Fprintln(cmd.OutOrStdout(), version) }})
-	return root
+	cmd.Flags().StringVar(&opts.account, "account", "", "Authorized SSH account name")
+	cmd.Flags().IntVar(&opts.sshPort, "ssh-port", 0, "Bastion SSH port (default config or 2222)")
+	cmd.Flags().StringVar(&opts.knownHosts, "known-hosts", "", "Tool-owned known_hosts file (default beside config)")
+	cmd.Flags().BoolVar(&opts.acceptNew, "accept-new", false, "Trust previously unseen host keys; changed keys are rejected")
+	cmd.Flags().BoolVar(&opts.tty, "tty", false, "Allocate a remote PTY (the default for TopSAG compatibility)")
+	cmd.Flags().BoolVar(&opts.noTTY, "no-tty", false, "Disable PTY for clean binary output and separate stdout/stderr")
+	cmd.MarkFlagsMutuallyExclusive("tty", "no-tty")
+	return cmd
+}
+
+func parseSSHArgs(args []string, accountFlag string) (target, account, remote string, err error) {
+	if len(args) < 1 {
+		return "", "", "", errors.New("usage: topsag ssh [flags] [ACCOUNT@]TARGET [COMMAND [ARG...]]")
+	}
+	target, account, err = parseSSHTarget(args[0], accountFlag)
+	if err != nil {
+		return "", "", "", err
+	}
+	if len(args) > 1 {
+		remote = strings.Join(args[1:], " ")
+		if strings.TrimSpace(remote) == "" {
+			return "", "", "", errors.New("remote command cannot be empty")
+		}
+	}
+	return target, account, remote, nil
+}
+
+func parseSSHTarget(raw, accountFlag string) (target, account string, err error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", "", errors.New("target cannot be empty")
+	}
+	if idx := strings.LastIndexByte(raw, '@'); idx >= 0 {
+		user := raw[:idx]
+		host := raw[idx+1:]
+		if strings.TrimSpace(user) == "" || strings.TrimSpace(host) == "" {
+			return "", "", fmt.Errorf("invalid target %q: expected [ACCOUNT@]TARGET", raw)
+		}
+		if accountFlag != "" && accountFlag != user {
+			return "", "", fmt.Errorf("conflicting accounts specified via --account/-l (%q) and target (%q)", accountFlag, user)
+		}
+		return host, user, nil
+	}
+	return raw, accountFlag, nil
 }
 
 func (a *app) prepare(cmd *cobra.Command, interactive bool) (config.Config, error) {
@@ -486,21 +565,26 @@ func selector(cfg config.Config, target, account string) (topsag.Selector, error
 	return selectorForProtocol(cfg, target, account, "SSH")
 }
 
-func (a *app) connect(cmd *cobra.Command, args []string, kind, account string, port int, tty, noTTY, acceptNew bool, knownHosts string) error {
+func (a *app) connect(cmd *cobra.Command, opts connectOptions) error {
 	cfg, err := a.prepare(cmd, false)
 	if err != nil {
 		return err
 	}
-	if kind == "ssh" && !isTerminal(cmd.InOrStdin()) {
-		return errors.New("interactive SSH requires a terminal; use topsag exec")
+	mode := "ssh"
+	if opts.remote != "" {
+		mode = "exec"
 	}
+	if opts.remote == "" && !opts.noTTY && !isTerminal(cmd.InOrStdin()) {
+		return errors.New("interactive SSH requires a terminal; pass a remote command or use -T/--no-tty")
+	}
+	port := opts.sshPort
 	if port == 0 {
 		port = cfg.SSHPort
 	}
 	if port < 1 || port > 65535 {
 		return errors.New("--ssh-port must be between 1 and 65535")
 	}
-	s, err := selector(cfg, args[0], account)
+	s, err := selector(cfg, opts.target, opts.account)
 	if err != nil {
 		return err
 	}
@@ -515,12 +599,12 @@ func (a *app) connect(cmd *cobra.Command, args []string, kind, account string, p
 		return err
 	}
 	a.log().Info("target selected",
-		"target", args[0],
+		"target", opts.target,
 		"asset_id", string(target.Asset.ID),
 		"asset_name", target.Asset.Name,
 		"asset_ip", target.Asset.IP,
 		"account", target.Account.Name,
-		"mode", kind,
+		"mode", mode,
 		"ssh_port", port,
 	)
 	info, err := client.ConnectInfo(cmd.Context(), target, port)
@@ -539,14 +623,10 @@ func (a *app) connect(cmd *cobra.Command, args []string, kind, account string, p
 		})
 	}()
 	defer func() { cancel(); <-done; a.saveCredentials(cmd, cfg, "", client.Session()) }()
-	knownHosts, legacyKnownHosts := config.KnownHostsPaths(a.path, knownHosts)
-	remote := ""
-	if kind == "exec" {
-		remote = args[1]
-	}
+	knownHosts, legacyKnownHosts := config.KnownHostsPaths(a.path, opts.knownHosts)
 	code, err := sshclient.Run(ctx, info, sshclient.Options{
-		Command: remote, TTY: kind == "ssh" || tty || !noTTY, Timeout: a.timeout,
-		KnownHosts: knownHosts, LegacyKnownHosts: legacyKnownHosts, AcceptNew: acceptNew,
+		Command: opts.remote, TTY: !opts.noTTY, Timeout: a.timeout,
+		KnownHosts: knownHosts, LegacyKnownHosts: legacyKnownHosts, AcceptNew: opts.acceptNew,
 		ConfirmHost: func(label string) (bool, error) {
 			if !isTerminal(cmd.InOrStdin()) {
 				return false, nil
